@@ -6,8 +6,6 @@ const path    = require('path')
 const app  = express()
 const PORT = process.env.PORT || 5000
 const { auditMiddleware } = require('./services/audit')
-app.use(auditMiddleware)
-
 
 // ── Middleware ────────────────────────────────────────────────────────────────
 app.use(cors({
@@ -18,7 +16,7 @@ app.use(cors({
       'http://localhost:5173',
       'http://localhost:8081',
       'http://localhost:19006',
-      'CLIENT_URL=https://enrolliq.io',
+      'https://enrolliq.io',
       process.env.CLIENT_URL,          // your Hostinger frontend domain
     ].filter(Boolean)
     // allow configured origins + local dev network (Expo on LAN)
@@ -33,6 +31,7 @@ app.use(cors({
 }))
 app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf } }))   // rawBody is needed to check payment-gateway webhook signatures
 app.use(express.urlencoded({ extended: true }))
+app.use(auditMiddleware)   // records who changed what (after body parsing)
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
 app.use((req, _res, next) => {
   console.log(`${new Date().toISOString().slice(11,19)}  ${req.method.padEnd(6)} ${req.path}`)
@@ -77,6 +76,7 @@ app.use('/api/ai-exams', require('./routes/aiExams'))
 app.use('/api/diary', require('./routes/diary'))
 app.use('/api/teacher', require('./routes/teacher'))
 
+app.use('/api/parent/transport', require('./routes/parentTransport'))   // must stay ABOVE /api/parent
 app.use('/api/parent',     parentRouter)
 app.use('/api/driver',     driverRouter)
 app.use('/api/superadmin/data', require('./routes/superadminData'))   // must stay ABOVE /api/superadmin
@@ -88,12 +88,11 @@ app.use('/api/teacher-plus', require('./routes/teacherPlus'))
 app.use('/api/timetable', require('./routes/timetable'))
 app.use('/api/push', require('./routes/push'))
 app.use('/api/exam-duties', require('./routes/examDuties'))
+app.use('/api/audit', require('./routes/audit'))
 
-// ── Error Handlers ────────────────────────────────────────────────────────────
+// ── Error Handlers (must be LAST) ─────────────────────────────────────────────
 app.use(require('./middleware/errorHandler').notFound)
 app.use(require('./middleware/errorHandler').errorHandler)
-app.use('/api/audit', require('./routes/audit'))
-app.use('/api/parent/transport', require('./routes/parentTransport'))
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
@@ -101,6 +100,6 @@ app.listen(PORT, () => {
   console.log(`🗄️   Database        → cmr_of_school (MySQL)`)
   console.log(`🌐  Frontend origin  → ${process.env.CLIENT_URL || 'http://localhost:5173'}\n`)
   require('./services/feeReminders').startFeeReminderScheduler()
-  require('./controllers/examDutiesController').startDutyReminders()
-  require('./services/transportEta').startEtaAlerts()
+  require('./controllers/examDutiesController').startDutyReminders()   // runs only if DUTY_REMINDERS=on
+  require('./services/transportEta').startEtaAlerts()                  // runs only if ETA_ALERTS=on
 })
