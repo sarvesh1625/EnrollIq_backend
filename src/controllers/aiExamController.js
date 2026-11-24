@@ -15,6 +15,7 @@
  */
 const { pool } = require('../db/pool')
 const { notifyParent } = require('../services/notificationService')
+const { marksGate } = require('../services/marksLock')
 
 function safeParseOptions(v) {
   if (v == null) return null
@@ -146,6 +147,15 @@ async function uploadAndGrade(req, res, next) {
     if (!exam_id || !student_id || !subject_id) {
       return res.status(400).json({ message: 'exam_id, student_id and subject_id are required' })
     }
+    // exam, student and subject must all belong to this school
+    {
+      const [[own]] = await pool.execute(
+        `SELECT (SELECT COUNT(*) FROM exams WHERE id=? AND school_id=?) AS e,
+                (SELECT COUNT(*) FROM students WHERE id=? AND school_id=?) AS s,
+                (SELECT COUNT(*) FROM subjects WHERE id=? AND school_id=?) AS sub`,
+        [exam_id, schoolId, student_id, schoolId, subject_id, schoolId])
+      if (!own.e || !own.s || !own.sub) return res.status(404).json({ message: 'Exam, student or subject not found' })
+    }
 
     let questions = []
     let maxMarks = 100
@@ -204,6 +214,9 @@ async function approveAnswerSheet(req, res, next) {
     const [[sheet]] = await pool.execute('SELECT * FROM answer_sheets WHERE id=? AND school_id=?', [req.params.id, req.user.school_id])
     if (!sheet) return res.status(404).json({ message: 'Answer sheet not found' })
 
+    const gate = await marksGate(sheet.exam_id, req.user.school_id, req.user.role)
+    if (gate.message) return res.status(gate.code).json({ message: gate.message })
+
     const finalMarks = marks_override !== undefined ? marks_override : sheet.ai_marks
     const grade = calcGrade(finalMarks, sheet.max_marks)
 
@@ -213,7 +226,7 @@ async function approveAnswerSheet(req, res, next) {
       ON DUPLICATE KEY UPDATE marks=VALUES(marks), max_marks=VALUES(max_marks), grade=VALUES(grade), entered_by=VALUES(entered_by)
     `, [sheet.school_id, sheet.exam_id, sheet.student_id, sheet.subject_id, finalMarks, sheet.max_marks, grade, req.user.id])
 
-    await pool.execute(`UPDATE answer_sheets SET status='Approved', reviewed_by=? WHERE id=?`, [req.user.id, req.params.id])
+    await pool.execute(`UPDATE answer_sheets SET status='Approved', reviewed_by=? WHERE id=? AND school_id=?`, [req.user.id, req.params.id, req.user.school_id])
 
     // notify parent that results are published
     try {
@@ -237,6 +250,8 @@ async function getInsights(req, res, next) {
     const { studentId, examId } = req.params
     const schoolId = req.user.school_id
 
+    const [[mine]] = await pool.execute('SELECT id FROM students WHERE id=? AND school_id=?', [studentId, schoolId])
+    if (!mine) return res.status(404).json({ message: 'Student not found' })
     const [[cached]] = await pool.execute(
       'SELECT * FROM report_card_insights WHERE student_id=? AND exam_id=?', [studentId, examId]
     )

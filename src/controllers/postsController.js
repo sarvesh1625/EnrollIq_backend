@@ -127,6 +127,7 @@ async function notifyParents(post, schoolId) {
       await pool.query(
         'INSERT INTO notifications (school_id, student_id, parent_phone, type, title, body, link) VALUES ?', [chunk])
     }
+    require('../services/push').pushToPhones(rows.map(r => r.parent_phone), { title: post.title, body, data: { type: 'announcement', link } })
     return rows.length
   } catch (e) { console.error('notify parents failed:', e.message); return 0 }
 }

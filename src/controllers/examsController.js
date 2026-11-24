@@ -1,5 +1,7 @@
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const { notifyParent } = require('../services/notificationService')
+const { marksGate, isManager } = require('../services/marksLock')
 
 // GET /api/exams
 async function getExams(req, res, next) {
@@ -13,7 +15,7 @@ async function getExams(req, res, next) {
       WHERE  e.school_id=? AND (e.academic_year_id = ? OR e.academic_year_id IS NULL)
       GROUP  BY e.id
       ORDER  BY e.start_date DESC
-    `, [req.user.school_id, (await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1'))[0][0]?.id || null])
+    `, [req.user.school_id, (await schoolActiveYear(req.user.school_id))?.id || null])
     res.json(exams)
   } catch (err) { next(err) }
 }
@@ -27,7 +29,7 @@ async function createExam(req, res, next) {
     const [result] = await pool.execute(
       `INSERT INTO exams (school_id, name, class_name, exam_type, start_date, end_date, academic_year, academic_year_id)
        VALUES (?,?,?,?,?,?,?,?)`,
-      [req.user.school_id, name, class_name||null, exam_type||'Unit Test', start_date||null, end_date||null, academic_year||'2025-26', (await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1'))[0][0]?.id || null]
+      [req.user.school_id, name, class_name||null, exam_type||'Unit Test', start_date||null, end_date||null, academic_year||'2025-26', (await schoolActiveYear(req.user.school_id))?.id || null]
     )
     const [rows] = await pool.execute('SELECT * FROM exams WHERE id=?', [result.insertId])
     res.status(201).json(rows[0])
@@ -70,6 +72,21 @@ async function enterMarks(req, res, next) {
     if (!marks || !Array.isArray(marks)) {
       return res.status(400).json({ message: 'marks array is required' })
     }
+    const gate = await marksGate(examId, schoolId, req.user.role)
+    if (gate.message) return res.status(gate.code).json({ message: gate.message })
+
+    // every student / subject must belong to this school; marks must be 0..max
+    const sids = [...new Set(marks.map(m => Number(m.student_id)))], subs = [...new Set(marks.map(m => Number(m.subject_id)))]
+    if (sids.length && subs.length) {
+      const [okS] = await pool.query('SELECT id FROM students WHERE school_id=? AND id IN (?)', [schoolId, sids])
+      const [okU] = await pool.query('SELECT id FROM subjects WHERE school_id=? AND id IN (?)', [schoolId, subs])
+      const S = new Set(okS.map(r => r.id)), U = new Set(okU.map(r => r.id))
+      for (const m of marks) {
+        if (!S.has(Number(m.student_id)) || !U.has(Number(m.subject_id))) return res.status(404).json({ message: 'Student or subject not found' })
+        const mx = Number(m.max_marks || 100), v = Number(m.marks)
+        if (!Number.isFinite(v) || v < 0 || v > mx) return res.status(400).json({ message: `Marks must be between 0 and ${mx}` })
+      }
+    }
 
     let saved = 0
     for (const m of marks) {
@@ -84,6 +101,42 @@ async function enterMarks(req, res, next) {
 
     res.json({ message: `Marks saved for ${saved} entries` })
   } catch (err) { next(err) }
+}
+
+// ── marks workflow ─────────────────────────────────────────────
+// POST /api/exams/:id/marks/submit   (teacher → principal): open → submitted
+async function submitMarks(req, res, next) {
+  try {
+    const gate = await marksGate(req.params.id, req.user.school_id, req.user.role)
+    if (gate.message) return res.status(gate.code).json({ message: gate.message })
+    const [[c]] = await pool.execute('SELECT COUNT(*) n FROM exam_marks WHERE exam_id=? AND school_id=?', [req.params.id, req.user.school_id])
+    if (!c.n) return res.status(400).json({ message: 'No marks have been entered yet.' })
+    await pool.execute(`UPDATE exams SET marks_status='submitted', submitted_by=?, submitted_at=NOW() WHERE id=? AND school_id=?`, [req.user.id, req.params.id, req.user.school_id])
+    res.json({ marks_status: 'submitted', message: 'Submitted for verification.' })
+  } catch (e) { next(e) }
+}
+// POST /api/exams/:id/marks/verify   (principal / admin / chairman): → verified (locked)
+async function verifyMarks(req, res, next) {
+  try {
+    if (!isManager(req.user.role)) return res.status(403).json({ message: 'Only the principal, admin or chairman can verify marks.' })
+    const [[e]] = await pool.execute('SELECT id FROM exams WHERE id=? AND school_id=?', [req.params.id, req.user.school_id])
+    if (!e) return res.status(404).json({ message: 'Exam not found' })
+    const [[c]] = await pool.execute('SELECT COUNT(*) n FROM exam_marks WHERE exam_id=? AND school_id=?', [req.params.id, req.user.school_id])
+    if (!c.n) return res.status(400).json({ message: 'No marks have been entered yet.' })
+    await pool.execute(`UPDATE exams SET marks_status='verified', verified_by=?, verified_at=NOW(), lock_note=NULL WHERE id=? AND school_id=?`, [req.user.id, req.params.id, req.user.school_id])
+    res.json({ marks_status: 'verified', message: 'Marks verified and locked.' })
+  } catch (e) { next(e) }
+}
+// POST /api/exams/:id/marks/reopen   { reason }   (principal / admin / chairman): → open again
+async function reopenMarks(req, res, next) {
+  try {
+    if (!isManager(req.user.role)) return res.status(403).json({ message: 'Only the principal, admin or chairman can reopen marks.' })
+    const reason = String(req.body?.reason || '').trim()
+    if (reason.length < 3) return res.status(400).json({ message: 'Please give a reason for reopening.' })
+    const [r] = await pool.execute(`UPDATE exams SET marks_status='open', lock_note=? WHERE id=? AND school_id=?`, [reason.slice(0, 255), req.params.id, req.user.school_id])
+    if (!r.affectedRows) return res.status(404).json({ message: 'Exam not found' })
+    res.json({ marks_status: 'open', message: 'Marks reopened for changes.' })
+  } catch (e) { next(e) }
 }
 
 // GET /api/exams/:id/marks — get marks for an exam
@@ -108,7 +161,10 @@ async function generateReportCards(req, res, next) {
     const examId   = req.params.id
     const schoolId = req.user.school_id
 
-    const [[examRow]] = await pool.execute('SELECT name FROM exams WHERE id=? AND school_id=?', [examId, schoolId])
+    const [[examRow]] = await pool.execute('SELECT name, marks_status FROM exams WHERE id=? AND school_id=?', [examId, schoolId])
+    if (!examRow) return res.status(404).json({ message: 'Exam not found' })
+    if ((examRow.marks_status || 'open') !== 'verified')
+      return res.status(409).json({ message: 'Report cards can only be generated after the marks are verified. Submit the marks, then the principal verifies them.' })
     const examName = examRow?.name || 'exam'
 
     // Get all students who appeared
@@ -219,4 +275,4 @@ function calcGrade(marks, maxMarks = 100) {
   return 'F'
 }
 
-module.exports = { getExams, createExam, getSubjects, createSubject, enterMarks, getMarks, generateReportCards, getStudentReportCard }
+module.exports = { submitMarks, verifyMarks, reopenMarks, getExams, createExam, getSubjects, createSubject, enterMarks, getMarks, generateReportCards, getStudentReportCard }

@@ -36,8 +36,10 @@ router.post('/login', async (req, res, next) => {
 
     const driver = drivers[0]
 
-    // If driver has a password set, verify it; otherwise allow phone-only login
-    if (driver.password_hash && password) {
+    // If the driver has a password set it is REQUIRED (it used to be skipped when the app sent none).
+    // Drivers with no password yet can still sign in by phone — set passwords for all drivers, then remove this fallback.
+    if (driver.password_hash) {
+      if (!password) return res.status(401).json({ message: 'Password is required' })
       const valid = await bcrypt.compare(password, driver.password_hash)
       if (!valid) return res.status(401).json({ message: 'Incorrect password' })
     }

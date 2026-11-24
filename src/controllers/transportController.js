@@ -187,6 +187,10 @@ async function driverLogin(req, res, next) {
   try {
     const { driver_id, bus_id, route_id, login_method } = req.body
     if (!driver_id || !bus_id) return res.status(400).json({ message: 'driver_id and bus_id are required' })
+    const [[ok]] = await pool.execute(
+      `SELECT (SELECT COUNT(*) FROM drivers WHERE id=? AND school_id=?) AS d, (SELECT COUNT(*) FROM buses WHERE id=? AND school_id=?) AS b`,
+      [driver_id, req.user.school_id, bus_id, req.user.school_id])
+    if (!ok.d || !ok.b) return res.status(404).json({ message: 'Driver or bus not found' })
 
     await pool.execute(
       `UPDATE driver_sessions SET status='Ended', logout_time=NOW() WHERE driver_id=? AND status='Active'`,
@@ -320,13 +324,24 @@ async function enrollStudent(req, res, next) {
     const { student_id, route_id, bus_id, stop_id, rfid_tag } = req.body
     if (!student_id) return res.status(400).json({ message: 'student_id is required' })
 
+    // every id from the request body must belong to THIS school
+    const sid = req.user.school_id
+    const [[own]] = await pool.execute(
+      `SELECT (SELECT COUNT(*) FROM students WHERE id=? AND school_id=?) AS stu,
+              (SELECT COUNT(*) FROM transport_routes WHERE id=? AND school_id=?) AS rte,
+              (SELECT COUNT(*) FROM buses WHERE id=? AND school_id=?) AS bus`,
+      [student_id, sid, route_id || 0, sid, bus_id || 0, sid])
+    if (!own.stu) return res.status(404).json({ message: 'Student not found' })
+    if (route_id && !own.rte) return res.status(404).json({ message: 'Route not found' })
+    if (bus_id && !own.bus) return res.status(404).json({ message: 'Bus not found' })
+
     const qr_code = `STU-${student_id}-${Date.now()}`
-    const [existing] = await pool.execute('SELECT id FROM student_transport WHERE student_id=?', [student_id])
+    const [existing] = await pool.execute('SELECT id FROM student_transport WHERE student_id=? AND school_id=?', [student_id, sid])
 
     if (existing.length > 0) {
       await pool.execute(
-        `UPDATE student_transport SET route_id=?, bus_id=?, stop_id=?, rfid_tag=?, status='Active', qr_code=? WHERE student_id=?`,
-        [route_id||null, bus_id||null, stop_id||null, rfid_tag||null, qr_code, student_id]
+        `UPDATE student_transport SET route_id=?, bus_id=?, stop_id=?, rfid_tag=?, status='Active', qr_code=? WHERE student_id=? AND school_id=?`,
+        [route_id||null, bus_id||null, stop_id||null, rfid_tag||null, qr_code, student_id, sid]
       )
     } else {
       await pool.execute(
@@ -341,8 +356,8 @@ async function enrollStudent(req, res, next) {
       JOIN students s ON s.id = st.student_id
       LEFT JOIN buses b ON b.id = st.bus_id
       LEFT JOIN transport_routes r ON r.id = st.route_id
-      WHERE st.student_id=?
-    `, [student_id])
+      WHERE st.student_id=? AND st.school_id=?
+    `, [student_id, sid])
 
     res.status(201).json(rows[0])
   } catch (err) { next(err) }
@@ -352,6 +367,8 @@ async function updateBusLocation(req, res, next) {
   try {
     const { bus_id, driver_id, latitude, longitude, speed, heading } = req.body
     if (!bus_id || !latitude || !longitude) return res.status(400).json({ message: 'bus_id, latitude, longitude required' })
+    const [[mine]] = await pool.execute('SELECT id FROM buses WHERE id=? AND school_id=?', [bus_id, req.user.school_id])
+    if (!mine) return res.status(404).json({ message: 'Bus not found' })
     await pool.execute(
       `INSERT INTO bus_location (bus_id, driver_id, latitude, longitude, speed, heading) VALUES (?,?,?,?,?,?)`,
       [bus_id, driver_id||null, latitude, longitude, speed||0, heading||0]
@@ -367,9 +384,9 @@ async function getBusLocation(req, res, next) {
       FROM   bus_location bl
       JOIN   buses b ON b.id = bl.bus_id
       LEFT JOIN drivers d ON d.id = bl.driver_id
-      WHERE  bl.bus_id=?
+      WHERE  bl.bus_id=? AND b.school_id=?
       ORDER  BY bl.recorded_at DESC LIMIT 1
-    `, [req.params.bus_id])
+    `, [req.params.bus_id, req.user.school_id])
     if (!rows.length) return res.status(404).json({ message: 'No location data for this bus' })
     res.json(rows[0])
   } catch (err) { next(err) }

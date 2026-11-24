@@ -10,6 +10,7 @@
  *  GET  /api/academic/students/:id/history  a student's year-by-year history
  */
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 
 const LADDER = ['Pre-KG','LKG','UKG','Grade 1','Grade 2','Grade 3','Grade 4','Grade 5',
                 'Grade 6','Grade 7','Grade 8','Grade 9','Grade 10']
@@ -23,13 +24,14 @@ const nextClass = (c) => {
 /* ─── YEARS ──────────────────────────────────────────────── */
 exports.listYears = async (req, res, next) => {
   try {
-    // count only THIS school's students (academic_years itself is shared by all schools)
+    // the list of years is shared, but "active" is per school
+    const mine = await schoolActiveYear(req.user.school_id)
     const [rows] = await pool.query(`
-      SELECT y.*,
+      SELECT y.*, (y.id = ?) AS is_active,
              (SELECT COUNT(*) FROM student_enrollments e
                 JOIN students s ON s.id = e.student_id
                WHERE e.academic_year_id = y.id AND s.school_id = ?) AS students
-      FROM academic_years y ORDER BY y.name DESC`, [req.user.school_id])
+      FROM academic_years y ORDER BY y.name DESC`, [mine ? mine.id : 0, req.user.school_id])
     res.json(rows)
   } catch (e) { next(e) }
 }
@@ -50,9 +52,12 @@ exports.createYear = async (req, res, next) => {
 
 exports.activateYear = async (req, res, next) => {
   try {
-    await pool.query(`UPDATE academic_years SET is_active = 0`)
-    await pool.execute(`UPDATE academic_years SET is_active = 1 WHERE id = ?`, [req.params.id])
-    const [[y]] = await pool.execute(`SELECT name FROM academic_years WHERE id = ?`, [req.params.id])
+    const [[y]] = await pool.execute(`SELECT id, name FROM academic_years WHERE id = ?`, [req.params.id])
+    if (!y) return res.status(404).json({ message: 'Year not found' })
+    // only THIS school's active year changes (it used to flip the flag for every school)
+    await pool.execute(
+      `INSERT INTO school_active_year (school_id, academic_year_id) VALUES (?,?)
+       ON DUPLICATE KEY UPDATE academic_year_id = VALUES(academic_year_id)`, [req.user.school_id, y.id])
     res.json({ message: `${y?.name || 'Year'} is now the active academic year` })
   } catch (e) { next(e) }
 }

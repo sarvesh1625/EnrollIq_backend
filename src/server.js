@@ -5,6 +5,9 @@ const path    = require('path')
 
 const app  = express()
 const PORT = process.env.PORT || 5000
+const { auditMiddleware } = require('./services/audit')
+app.use(auditMiddleware)
+
 
 // ── Middleware ────────────────────────────────────────────────────────────────
 app.use(cors({
@@ -83,10 +86,14 @@ app.use('/api/branding', require('./routes/branding'))
 app.use('/api/payments', require('./routes/payments'))   // online fee payments
 app.use('/api/teacher-plus', require('./routes/teacherPlus'))
 app.use('/api/timetable', require('./routes/timetable'))
+app.use('/api/push', require('./routes/push'))
+app.use('/api/exam-duties', require('./routes/examDuties'))
 
 // ── Error Handlers ────────────────────────────────────────────────────────────
 app.use(require('./middleware/errorHandler').notFound)
 app.use(require('./middleware/errorHandler').errorHandler)
+app.use('/api/audit', require('./routes/audit'))
+app.use('/api/parent/transport', require('./routes/parentTransport'))
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
@@ -94,4 +101,6 @@ app.listen(PORT, () => {
   console.log(`🗄️   Database        → cmr_of_school (MySQL)`)
   console.log(`🌐  Frontend origin  → ${process.env.CLIENT_URL || 'http://localhost:5173'}\n`)
   require('./services/feeReminders').startFeeReminderScheduler()
+  require('./controllers/examDutiesController').startDutyReminders()
+  require('./services/transportEta').startEtaAlerts()
 })

@@ -1,5 +1,6 @@
 const router  = require('express').Router()
 const { pool }= require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const multer  = require('multer')
 const path    = require('path')
 const fs      = require('fs')
@@ -107,7 +108,7 @@ router.post('/enquire', async (req, res, next) => {
 
     // IMPORTANT: must set academic_year_id, or the dashboard's getLeads/getLeadStats
     // (which filter by the active academic year) will silently never show this lead.
-    const [[activeYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear = await schoolActiveYear(school_id)
 
     const [result] = await pool.execute(
       `INSERT INTO leads (school_id,parent_name,phone,email,child_grade,area,lead_source,notes,ai_score,ai_label,is_duplicate,status,academic_year_id)

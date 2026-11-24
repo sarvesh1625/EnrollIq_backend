@@ -20,6 +20,14 @@ async function uploadAndGradePages(req, res, next) {
     if (!files.length) return res.status(400).json({ message: 'Add at least one page of the answer sheet.' })
     if (files.length > MAX_PAGES) return res.status(400).json({ message: `You can upload up to ${MAX_PAGES} pages at a time.` })
     if (!exam_id || !student_id || !subject_id) return res.status(400).json({ message: 'exam_id, student_id and subject_id are required' })
+    {
+      const [[own]] = await pool.execute(
+        `SELECT (SELECT COUNT(*) FROM exams WHERE id=? AND school_id=?) AS e,
+                (SELECT COUNT(*) FROM students WHERE id=? AND school_id=?) AS s,
+                (SELECT COUNT(*) FROM subjects WHERE id=? AND school_id=?) AS sub`,
+        [exam_id, schoolId, student_id, schoolId, subject_id, schoolId])
+      if (!own.e || !own.s || !own.sub) return res.status(404).json({ message: 'Exam, student or subject not found' })
+    }
     for (let i = 0; i < files.length; i++) {
       if (!OK_TYPES.includes(files[i].mimetype))
         return res.status(400).json({ message: `Page ${i + 1} is not a JPG, PNG or WebP photo. (iPhone HEIC photos: set the camera to "Most Compatible".)` })

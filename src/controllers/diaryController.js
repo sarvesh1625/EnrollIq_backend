@@ -3,6 +3,7 @@
  * Save as:  src/controllers/diaryController.js
  */
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const { uploadBuffer, isConfigured } = require('../services/cloudinaryService')
 const { notifyParent, notifyClass } = require('../services/notificationService')
 
@@ -17,10 +18,14 @@ async function createPost(req, res, next) {
     if (!title) return res.status(400).json({ message: 'Title is required' })
     if (!class_name && !student_id)
       return res.status(400).json({ message: 'Choose a class or a student' })
+    if (student_id) {
+      const [[mine]] = await pool.execute('SELECT id FROM students WHERE id=? AND school_id=?', [student_id, schoolId])
+      if (!mine) return res.status(404).json({ message: 'Student not found' })
+    }
 
     // active year (optional)
     let ayId = null
-    try { const [[ay]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1'); ayId = ay?.id || null } catch {}
+    try { const ay = await schoolActiveYear(req.user.school_id); ayId = ay?.id || null } catch {}
 
     // upload any attached files to Cloudinary
     let attachments = []
@@ -89,7 +94,7 @@ async function deletePost(req, res, next) {
   try {
     const [[p]] = await pool.execute('SELECT id FROM class_posts WHERE id=? AND school_id=?', [req.params.id, req.user.school_id])
     if (!p) return res.status(404).json({ message: 'Post not found' })
-    await pool.execute('DELETE FROM class_posts WHERE id=?', [req.params.id])
+    await pool.execute('DELETE FROM class_posts WHERE id=? AND school_id=?', [req.params.id, req.user.school_id])
     res.json({ message: 'Deleted' })
   } catch (err) { next(err) }
 }

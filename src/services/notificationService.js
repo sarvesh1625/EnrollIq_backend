@@ -4,6 +4,7 @@
  * Creates in-app notifications. (Phase 2 will also send push here.)
  */
 const { pool } = require('../db/pool')
+const { pushToPhones } = require('./push')
 
 // Notify ONE parent (by phone) about their child
 async function notifyParent({ schoolId, studentId, parentPhone, type, title, body, link }) {
@@ -13,6 +14,7 @@ async function notifyParent({ schoolId, studentId, parentPhone, type, title, bod
       `INSERT INTO notifications (school_id, student_id, parent_phone, type, title, body, link)
        VALUES (?,?,?,?,?,?,?)`,
       [schoolId, studentId || null, parentPhone, type, title, body || null, link || null])
+    pushToPhones([parentPhone], { title, body, data: { type, link: link || null, studentId: studentId || null } })   // phone push (fire and forget)
     return true
   } catch (e) { console.error('notify failed:', e.message); return false }
 }

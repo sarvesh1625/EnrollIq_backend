@@ -1,10 +1,11 @@
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 
 async function getAdmissions(req, res, next) {
   try {
     const { status, search, limit = 50, offset = 0 } = req.query
     const schoolId = req.user.school_id
-    const [[activeYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear = await schoolActiveYear(req.user.school_id)
     let where = 'a.school_id = ?', params = [schoolId]
     if (activeYear) { where += ' AND a.academic_year_id = ?'; params.push(activeYear.id) }
 
@@ -63,7 +64,7 @@ async function createAdmission(req, res, next) {
     const { lead_id, student_name, date_of_birth, grade_applied, parent_name, parent_phone, parent_email, notes } = req.body
     const schoolId = req.user.school_id
     if (!student_name || !grade_applied) return res.status(400).json({ message: 'student_name and grade_applied are required' })
-    const [[admYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const admYear = await schoolActiveYear(req.user.school_id)
 
     const [result] = await pool.execute(
       `INSERT INTO admissions (school_id, lead_id, student_name, date_of_birth, grade_applied, parent_name, parent_phone, parent_email, notes, academic_year_id)

@@ -1,10 +1,11 @@
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 
 async function getStudents(req, res, next) {
   try {
     const { class: cls, status, search, archived, limit = 100, offset = 0 } = req.query
     const schoolId = req.user.school_id
-    const [[activeYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear = await schoolActiveYear(req.user.school_id)
     let where = 'school_id = ?', params = [schoolId]
     // Alumni tab: archived=1 shows exited students; default hides them
     if (archived == 1 || archived === 'true') {
@@ -76,7 +77,7 @@ async function createStudent(req, res, next) {
     // auto-create an enrollment row for the active academic year so the student
     // appears on the promotion page and in year-scoped views
     try {
-      const [[ay]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+      const ay = await schoolActiveYear(req.user.school_id)
       if (ay) {
         await pool.execute(
           `INSERT INTO student_enrollments (student_id, academic_year_id, class, section, roll_number, status)

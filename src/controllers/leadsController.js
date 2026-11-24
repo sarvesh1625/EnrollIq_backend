@@ -1,4 +1,5 @@
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const { autoAssignLead } = require('../services/leadAssignment')
 
 function calculateAIScore(lead) {
@@ -21,7 +22,7 @@ async function getLeads(req, res, next) {
     const { status, ai_label, search, assigned_to, limit = 50, offset = 0 } = req.query
     const schoolId = req.user.school_id
 
-    const [[activeYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear = await schoolActiveYear(req.user.school_id)
     let where  = 'l.school_id = ?'
     let params = [schoolId]
     if (activeYear) { where += ' AND l.academic_year_id = ?'; params.push(activeYear.id) }
@@ -57,7 +58,7 @@ async function getLeadStats(req, res, next) {
     // Scope to the active academic year — must match getLeads' filtering,
     // otherwise the dashboard total can include leads (e.g. from bulk imports
     // or a previous year) that Leads/Pipeline correctly excludes.
-    const [[activeYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear = await schoolActiveYear(req.user.school_id)
     let yearWhere  = 'school_id=?'
     let yearParams = [schoolId]
     if (activeYear) { yearWhere += ' AND academic_year_id=?'; yearParams.push(activeYear.id) }
@@ -123,7 +124,7 @@ async function createLead(req, res, next) {
       [schoolId, phone]
     )
     const is_duplicate = dup.length > 0 ? 1 : 0
-    const [[activeYear2]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear2 = await schoolActiveYear(req.user.school_id)
     const { ai_score, ai_label } = calculateAIScore({ lead_source, email, child_grade, keyword })
 
     const [result] = await pool.execute(
@@ -217,7 +218,7 @@ async function createPublicLead(req, res, next) {
     if (!school.length) return res.status(404).json({ message: 'School not found' })
 
     const { ai_score, ai_label } = calculateAIScore({ lead_source: 'Landing Page', email, child_grade, keyword: '' })
-    const [[pubYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const pubYear = await schoolActiveYear(school_id)
     const [pubRes] = await pool.execute(
       `INSERT INTO leads (school_id, parent_name, phone, email, child_grade, lead_source, notes, ai_score, ai_label, academic_year_id)
        VALUES (?, ?, ?, ?, ?, 'Landing Page', ?, ?, ?, ?)`,

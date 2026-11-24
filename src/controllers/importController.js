@@ -1,4 +1,5 @@
 const { pool }     = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const { autoAssignLead } = require('../services/leadAssignment')
 const { bulkScore } = require('../controllers/aiController')
 
@@ -23,7 +24,7 @@ async function importLeads(req, res, next) {
     // Active academic year — must be stamped on every imported lead or it won't
     // show up in Leads/Pipeline (which filter by academic_year_id) even though
     // it will still count toward the dashboard's total_leads.
-    const [[activeYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear = await schoolActiveYear(schoolId)
     const academicYearId = activeYear ? activeYear.id : null
 
     // Score all leads with AI

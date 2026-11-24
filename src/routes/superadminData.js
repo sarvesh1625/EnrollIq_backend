@@ -13,6 +13,7 @@
 const router = require('express').Router()
 const jwt = require('jsonwebtoken')
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const { importLeads } = require('../controllers/importController')
 
 const MAX_ROWS_PER_REQUEST = 5000
@@ -147,7 +148,7 @@ async function importStudentsSafe(req, res, next) {
       }
       // like "Add student": give each one an enrollment in the active academic year (skipped quietly if the table differs)
       try {
-        const [[ay]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+        const ay = await schoolActiveYear(sid)
         if (ay) {
           const [ids] = await pool.query('SELECT id, roll_number FROM students WHERE school_id=? AND roll_number IN (?)', [sid, clean.map(c => c.roll)])
           const idOf = new Map(ids.map(x => [x.roll_number, x.id]))

@@ -7,13 +7,14 @@
  * fetches only the relevant data, then Groq phrases the answer.
  */
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const { resolveFeatures } = require('./featuresController')
 
 const GROQ_URL   = 'https://api.groq.com/openai/v1/chat/completions'
 const GROQ_MODEL = process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b'
 
-async function getActiveYear() {
-  const [[y]] = await pool.query('SELECT id, name FROM academic_years WHERE is_active=1 LIMIT 1')
+async function getActiveYear(schoolId) {
+  const y = await schoolActiveYear(schoolId)
   return y || null
 }
 
@@ -212,7 +213,7 @@ async function ask(req, res, next) {
     const question = (req.body.question || '').trim()
     if (!question) return res.status(400).json({ message:'question is required' })
 
-    const ay = await getActiveYear()
+    const ay = await getActiveYear(req.user && req.user.school_id)
     const ayId = ay ? ay.id : null
 
     const context = { academic_year: ay ? ay.name : 'n/a' }

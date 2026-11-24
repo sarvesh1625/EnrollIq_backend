@@ -1,4 +1,5 @@
 const { pool } = require('../db/pool')
+const { schoolActiveYear } = require('../services/academicYear')
 const { runFeeReminders } = require('../services/feeReminders')
 
 async function getFeeStats(req, res, next) {
@@ -19,7 +20,7 @@ async function getPayments(req, res, next) {
 
     await pool.execute(`UPDATE payments SET status='Overdue' WHERE school_id=? AND status='Pending' AND due_date < CURDATE()`, [schoolId])
 
-    const [[activeYear]] = await pool.query('SELECT id, name FROM academic_years WHERE is_active=1 LIMIT 1')
+    const activeYear = await schoolActiveYear(req.user.school_id)
     const ayId = activeYear ? activeYear.id : null
     let where = 'p.school_id = ?', params = [schoolId]
     if (ayId) {
@@ -54,7 +55,7 @@ async function createPayment(req, res, next) {
     const { student_id, fee_type, amount, due_date, payment_mode } = req.body
     const schoolId = req.user.school_id
     if (!student_id || !amount || !fee_type) return res.status(400).json({ message: 'student_id, fee_type and amount are required' })
-    const [[payYear]] = await pool.query('SELECT id FROM academic_years WHERE is_active=1 LIMIT 1')
+    const payYear = await schoolActiveYear(req.user.school_id)
     const [result] = await pool.execute(
       `INSERT INTO payments (school_id, student_id, fee_type, amount, due_date, payment_mode, status, academic_year_id) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?)`,
       [schoolId, student_id, fee_type, amount, due_date||null, payment_mode||null, payYear ? payYear.id : null]
