@@ -8,21 +8,17 @@
  * It never draws the poster (the poster engine does that), so names,
  * dates and spelling on the poster are always exactly what staff typed.
  *
- * Uses the same Groq setup as aiService.js (GROQ_API_KEY, GROQ_TEXT_MODEL).
+ * Uses the shared AI client (services/llm.js — OpenAI by default).
  */
-const Groq = require('groq-sdk')
+const { compat, configured } = require('./llm')
 
-let _groq = null
-function getGroq() {
-  if (!_groq) {
-    if (!process.env.GROQ_API_KEY) {
-      const e = new Error('AI writing is not configured on the server (GROQ_API_KEY missing).')
-      e.status = 503
-      throw e
-    }
-    _groq = new Groq({ apiKey: process.env.GROQ_API_KEY })
+function getGroq() {   // name kept so the call below stays unchanged
+  if (!configured()) {
+    const e = new Error('AI writing is not configured on the server (set OPENAI_API_KEY).')
+    e.status = 503
+    throw e
   }
-  return _groq
+  return compat({ purpose: 'poster' })
 }
 
 const TEXT_MODEL = process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b'

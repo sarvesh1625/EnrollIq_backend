@@ -8,7 +8,7 @@
  */
 const { pool } = require('../db/pool')
 
-const SKIP = [/^\/api\/tracking\//, /^\/api\/gps\//, /^\/api\/payments\/public\//, /^\/api\/payments\/webhook\//,
+const SKIP = [/^\/api\/bot\//, /^\/api\/assistant\//, /^\/api\/group\/assistant\//, /^\/api\/tracking\//, /^\/api\/gps\//, /^\/api\/payments\/public\//, /^\/api\/payments\/webhook\//,
   /^\/api\/auth\/login/, /^\/api\/demo-request/, /^\/api\/audit/, /^\/api\/superadmin\/data\/pack\/.+\/chunk/, /^\/api\/driver\/(login|scan)/]
 const SECRET_KEY = /pass|pwd|token|secret|key|otp|credential|authorization|signature/i
 

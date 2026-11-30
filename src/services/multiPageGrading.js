@@ -10,16 +10,12 @@
  *      answer that runs across several pages, or answers written out of order, is still matched.
  * A single page keeps using the original one-step grader (no change in behaviour).
  */
-const Groq = require('groq-sdk')
+const { compat, configured } = require('./llm')
 const { gradeAnswerSheet } = require('./aiService')
 
-let _groq = null
-function groq() {
-  if (!_groq) {
-    if (!process.env.GROQ_API_KEY) throw new Error('GROQ_API_KEY is not set — AI features are unavailable')
-    _groq = new Groq({ apiKey: process.env.GROQ_API_KEY })
-  }
-  return _groq
+function groq() {   // name kept so the calls below stay unchanged
+  if (!configured()) throw new Error('AI is not configured — set OPENAI_API_KEY (or GROQ_API_KEY with AI_PROVIDER=groq)')
+  return compat({ purpose: 'grading' })
 }
 const TEXT_MODEL   = process.env.GROQ_TEXT_MODEL   || 'openai/gpt-oss-120b'
 const VISION_MODEL = process.env.GROQ_VISION_MODEL || 'qwen/qwen3.6-27b'

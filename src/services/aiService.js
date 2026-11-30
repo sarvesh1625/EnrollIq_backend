@@ -1,5 +1,5 @@
 /**
- * src/services/aiService.js  (Groq version)
+ * src/services/aiService.js  (provider-neutral: OpenAI / Groq via services/llm.js)
  *
  * Drop-in replacement for the Claude version — same three exported
  * functions, same signatures. aiExamController.js does NOT need to change.
@@ -24,17 +24,12 @@
  * actually used, so the rest of the app keeps working.
  */
 
-const Groq = require('groq-sdk')
+// All AI calls go through services/llm.js (OpenAI by default; set AI_PROVIDER=groq to switch back).
+const { compat, configured } = require('./llm')
 
-let _groq = null
-function getGroq() {
-  if (!_groq) {
-    if (!process.env.GROQ_API_KEY) {
-      throw new Error('GROQ_API_KEY is not set — AI features are unavailable')
-    }
-    _groq = new Groq({ apiKey: process.env.GROQ_API_KEY })
-  }
-  return _groq
+function getGroq() {   // name kept so the calls below stay unchanged
+  if (!configured()) throw new Error('AI is not configured — set OPENAI_API_KEY (or GROQ_API_KEY with AI_PROVIDER=groq)')
+  return compat({ purpose: 'exam' })
 }
 
 const TEXT_MODEL   = process.env.GROQ_TEXT_MODEL   || 'openai/gpt-oss-120b'

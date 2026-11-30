@@ -93,6 +93,7 @@ app.use('/api/audit', require('./routes/audit'))
 // ── Error Handlers (must be LAST) ─────────────────────────────────────────────
 app.use(require('./middleware/errorHandler').notFound)
 app.use(require('./middleware/errorHandler').errorHandler)
+app.use('/api/bot', require('./routes/bot'))
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {

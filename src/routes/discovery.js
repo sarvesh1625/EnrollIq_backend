@@ -295,12 +295,18 @@ router.post('/school/:id/testimonials', protect, async (req, res, next) => {
 // POST /api/discovery/chatbot — Smart chatbot with rule-based + Groq fallback
 router.post('/chatbot', async (req, res, next) => {
   try {
-    const { school_id, message, history } = req.body
-    if (!school_id || !message) return res.status(400).json({ message: 'school_id and message required' })
+    const { school_id, message, history, session_id } = req.body
+    if (!school_id || !message || typeof message !== 'string') return res.status(400).json({ message: 'school_id and message required' })
 
     const [schools] = await pool.execute('SELECT * FROM schools WHERE id=?', [school_id])
     if (!schools.length) return res.status(404).json({ message: 'School not found' })
     const sc = schools[0]
+
+    // AI admissions assistant (OpenAI) with lead capture; falls back to the keyword rules below if AI is off/unavailable
+    try {
+      const ai = await require('../services/botLanding').landingReply({ school: sc, message, sessionId: session_id, ip: req.ip })
+      if (ai) return res.json({ reply: ai.reply, has_lead_data: !!ai.lead_created, lead_created: !!ai.lead_created, session_id: ai.session_id, ai: true })
+    } catch (e) { console.error('[landing bot]', e.message) }
 
     const fmtFee = (min, max) => {
       if (min && max) return 'Rs.' + Number(min).toLocaleString('en-IN') + ' to Rs.' + Number(max).toLocaleString('en-IN') + ' per year'
@@ -355,25 +361,19 @@ router.post('/chatbot', async (req, res, next) => {
       return reply(sc.name + (sc.established_year ? ' was established in ' + sc.established_year + '.' : ' has been serving the community for years.') + ' ' + (sc.description || 'We are committed to providing quality education and holistic development.') + ' Would you like to know more?')
     }
 
-    // Try Groq if available
-    if (process.env.GROQ_API_KEY) {
+    // Try the AI provider (OpenAI by default) if configured
+    if (require('../services/llm').configured()) {
       try {
-        const systemPrompt = 'You are the admissions assistant for ' + sc.name + ', a ' + (sc.board||'CBSE') + ' school in ' + (sc.area||sc.city||'') + '. ONLY answer about this school. Be warm, helpful, concise (2-3 sentences). School info - Grades: ' + (sc.grades_offered||'Pre-KG to Grade 10') + ', Fees: ' + fmtFee(sc.fee_range_min,sc.fee_range_max) + ', Phone: ' + (sc.phone||'on request') + ', Timing: ' + (sc.school_timing||'contact school')
-        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + process.env.GROQ_API_KEY },
-          body: JSON.stringify({
-            model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b',
-            max_tokens: 200,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              ...(history||[]).slice(-4),
-              { role: 'user', content: message }
-            ]
-          })
+        const systemPrompt = 'You are the admissions assistant for ' + sc.name + ', a ' + (sc.board||'CBSE') + ' school in ' + (sc.area||sc.city||'') + '. ONLY answer about this school. Be warm, helpful, concise (2-3 sentences). Reply in the language the visitor writes in. Never invent facts that are not given here. School info - Grades: ' + (sc.grades_offered||'Pre-KG to Grade 10') + ', Fees: ' + fmtFee(sc.fee_range_min,sc.fee_range_max) + ', Phone: ' + (sc.phone||'on request') + ', Timing: ' + (sc.school_timing||'contact school')
+        const r = await require('../services/llm').chat({
+          max_tokens: 250, temperature: 0.4, meta: { schoolId: sc.id, bot: 'landing', purpose: 'landing' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...(history||[]).slice(-4),
+            { role: 'user', content: message }
+          ]
         })
-        const data = await response.json()
-        const aiReply = data.choices?.[0]?.message?.content
+        const aiReply = r.message?.content
         if (aiReply) return res.json({ reply: aiReply, has_lead_data: hasPhone })
       } catch {}
     }
