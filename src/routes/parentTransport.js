@@ -54,4 +54,17 @@ router.get('/child/:id/live', parentAuth, async (req, res, next) => {
   } catch (e) { next(e) }
 })
 
+// GET /api/parent/transport/child/:id/guardian-pin — the 4-digit PIN the parent (or an authorised person) tells the bus attendant at drop-off.
+router.get('/child/:id/guardian-pin', parentAuth, async (req, res, next) => {
+  try {
+    const [[row]] = await pool.query(
+      `SELECT st.id AS stid, st.guardian_pin, s.name FROM students s JOIN student_transport st ON st.student_id=s.id AND st.status='Active'
+        WHERE s.id=? AND s.parent_phone=? AND s.school_id=?`, [req.params.id, req.parent.phone, req.parent.school_id])
+    if (!row) return res.status(404).json({ message: 'No bus is assigned to this child.' })
+    let pin = row.guardian_pin
+    if (!pin) { pin = String(Math.floor(1000 + Math.random() * 9000)); await pool.query('UPDATE student_transport SET guardian_pin=? WHERE id=? AND guardian_pin IS NULL', [pin, row.stid]) ; const [[r2]] = await pool.query('SELECT guardian_pin FROM student_transport WHERE id=?', [row.stid]); pin = r2.guardian_pin }
+    res.json({ child: row.name, pin, note: 'Share this PIN only with the person who will receive your child at the bus stop.' })
+  } catch (e) { next(e) }
+})
+
 module.exports = router

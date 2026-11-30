@@ -2,6 +2,9 @@
 // Path fix: using ../db/pool (relative to controllers folder)
 const { pool }   = require('../db/pool')
 const whatsapp   = require('../services/whatsapp')
+const bcrypt     = require('bcryptjs')
+
+const genPin = () => String(Math.floor(1000 + Math.random() * 9000))   // 4-digit guardian PIN
 
 async function getDashboard(req, res, next) {
   try {
@@ -55,7 +58,7 @@ async function getBuses(req, res, next) {
     const [buses] = await pool.execute(`
       SELECT b.*, d.name AS driver_name, r.route_name
       FROM   buses b
-      LEFT JOIN drivers d ON d.bus_id = b.id AND d.status='Active'
+      LEFT JOIN drivers d ON d.bus_id = b.id AND d.status='Active' AND COALESCE(d.role,'driver')='driver'
       LEFT JOIN transport_routes r ON r.bus_id = b.id AND r.status='Active'
       WHERE  b.school_id=?
       ORDER  BY b.bus_number
@@ -143,7 +146,8 @@ async function updateRoute(req, res, next) {
 async function getDrivers(req, res, next) {
   try {
     const [drivers] = await pool.execute(`
-      SELECT d.*, b.bus_number,
+      SELECT d.id, d.school_id, d.name, d.phone, d.license_no, d.bus_id, d.status, d.username, COALESCE(d.role,'driver') AS role,
+             d.last_login, (d.password_hash IS NOT NULL) AS has_password, b.bus_number,
              CASE WHEN ds.id IS NOT NULL THEN 'On Duty' ELSE 'Off Duty' END AS duty_status
       FROM   drivers d
       LEFT JOIN buses b ON b.id = d.bus_id
@@ -155,30 +159,63 @@ async function getDrivers(req, res, next) {
   } catch (err) { next(err) }
 }
 
+// Driver / attendant accounts. Login = mobile number OR username + password (set here by the admin).
+async function checkDriverBody(req, existingId) {
+  const { name, phone, username, password, role, bus_id } = req.body
+  if (!name || !String(name).trim()) return { error: 'name is required' }
+  const r = role === 'attendant' ? 'attendant' : 'driver'
+  const ph = phone ? String(phone).replace(/\D/g, '').slice(-10) : null
+  if (ph && ph.length !== 10) return { error: 'Phone must be a 10-digit mobile number' }
+  const un = username ? String(username).trim().toLowerCase() : null
+  if (un && !/^[a-z0-9._-]{3,30}$/.test(un)) return { error: 'Username: 3-30 letters, numbers, dot, dash or underscore (no spaces)' }
+  if (!ph && !un) return { error: 'Give the person a mobile number or a username to log in with' }
+  if (password && String(password).length < 6) return { error: 'Password must be at least 6 characters' }
+  if (ph) {
+    const [d] = await pool.execute('SELECT id FROM drivers WHERE phone=? AND school_id=? AND id<>?', [ph, req.user.school_id, existingId || 0])
+    if (d.length) return { error: 'Another driver/attendant already uses this mobile number' }
+  }
+  if (un) {
+    const [d] = await pool.execute('SELECT id FROM drivers WHERE LOWER(username)=? AND id<>?', [un, existingId || 0])
+    if (d.length) return { error: 'This username is already taken' }
+  }
+  if (bus_id) {
+    const [b] = await pool.execute('SELECT id FROM buses WHERE id=? AND school_id=?', [bus_id, req.user.school_id])
+    if (!b.length) return { error: 'Bus not found' }
+  }
+  return { name: String(name).trim(), phone: ph, username: un, role: r, password: password ? String(password) : null }
+}
+
 async function createDriver(req, res, next) {
   try {
-    const { name, phone, license_no, bus_id } = req.body
-    if (!name) return res.status(400).json({ message: 'name is required' })
+    const v = await checkDriverBody(req)
+    if (v.error) return res.status(400).json({ message: v.error })
+    if (!v.password) return res.status(400).json({ message: 'Set a password (min 6 characters) — the driver logs in with it' })
+    const { license_no, bus_id } = req.body
+    const hash = await bcrypt.hash(v.password, 10)
     const [result] = await pool.execute(
-      `INSERT INTO drivers (school_id, name, phone, license_no, bus_id) VALUES (?,?,?,?,?)`,
-      [req.user.school_id, name, phone||null, license_no||null, bus_id||null]
+      `INSERT INTO drivers (school_id, name, phone, username, role, password_hash, license_no, bus_id) VALUES (?,?,?,?,?,?,?,?)`,
+      [req.user.school_id, v.name, v.phone, v.username, v.role, hash, license_no||null, bus_id||null]
     )
-    const [rows] = await pool.execute('SELECT * FROM drivers WHERE id=?', [result.insertId])
+    const [rows] = await pool.execute('SELECT id, school_id, name, phone, username, role, license_no, bus_id, status FROM drivers WHERE id=?', [result.insertId])
     res.status(201).json(rows[0])
   } catch (err) { next(err) }
 }
 
 async function updateDriver(req, res, next) {
   try {
-    const { name, phone, license_no, bus_id } = req.body
-    if (!name) return res.status(400).json({ message: 'name is required' })
     const [own] = await pool.execute('SELECT id FROM drivers WHERE id=? AND school_id=?', [req.params.id, req.user.school_id])
     if (!own.length) return res.status(404).json({ message: 'Driver not found' })
+    const v = await checkDriverBody(req, req.params.id)
+    if (v.error) return res.status(400).json({ message: v.error })
+    const { license_no, bus_id, status } = req.body
     await pool.execute(
-      `UPDATE drivers SET name=?, phone=?, license_no=?, bus_id=? WHERE id=? AND school_id=?`,
-      [name, phone||null, license_no||null, bus_id||null, req.params.id, req.user.school_id]
+      `UPDATE drivers SET name=?, phone=?, username=?, role=?, license_no=?, bus_id=?, status=COALESCE(?, status) WHERE id=? AND school_id=?`,
+      [v.name, v.phone, v.username, v.role, license_no||null, bus_id||null, ['Active','Inactive'].includes(status) ? status : null, req.params.id, req.user.school_id]
     )
-    const [rows] = await pool.execute('SELECT * FROM drivers WHERE id=?', [req.params.id])
+    if (v.password) {   // admin reset: also clears any lock
+      await pool.execute('UPDATE drivers SET password_hash=?, failed_attempts=0, locked_until=NULL WHERE id=? AND school_id=?', [await bcrypt.hash(v.password, 10), req.params.id, req.user.school_id])
+    }
+    const [rows] = await pool.execute('SELECT id, school_id, name, phone, username, role, license_no, bus_id, status FROM drivers WHERE id=?', [req.params.id])
     res.json(rows[0])
   } catch (err) { next(err) }
 }
@@ -345,8 +382,8 @@ async function enrollStudent(req, res, next) {
       )
     } else {
       await pool.execute(
-        `INSERT INTO student_transport (school_id, student_id, route_id, bus_id, stop_id, qr_code, rfid_tag) VALUES (?,?,?,?,?,?,?)`,
-        [req.user.school_id, student_id, route_id||null, bus_id||null, stop_id||null, qr_code, rfid_tag||null]
+        `INSERT INTO student_transport (school_id, student_id, route_id, bus_id, stop_id, qr_code, rfid_tag, guardian_pin) VALUES (?,?,?,?,?,?,?,?)`,
+        [req.user.school_id, student_id, route_id||null, bus_id||null, stop_id||null, qr_code, rfid_tag||null, genPin()]
       )
     }
 
