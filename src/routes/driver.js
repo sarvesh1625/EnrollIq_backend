@@ -30,7 +30,7 @@ const isDriverRole = (d) => d.role !== 'attendant'
 async function notifyAdmins(schoolId, payload) {
   try {
     const { pushToUsers } = require('../services/push')
-    const [rows] = await pool.query(`SELECT id FROM users WHERE school_id=? AND role IN ('admin','principal') AND (is_active IS NULL OR is_active<>0)`, [schoolId]).catch(() => pool.query(`SELECT id FROM users WHERE school_id=? AND role IN ('admin','principal')`, [schoolId]))
+    const [rows] = await pool.query(`SELECT id FROM users WHERE school_id=? AND role IN ('admin','principal','chairman') AND (is_active IS NULL OR is_active<>0)`, [schoolId]).catch(() => pool.query(`SELECT id FROM users WHERE school_id=? AND role IN ('admin','principal','chairman')`, [schoolId]))
     if (rows.length) pushToUsers('staff', rows.map((r) => r.id), payload)
   } catch (e) { console.error('[driver] notifyAdmins:', e.message) }
 }
@@ -736,6 +736,14 @@ router.post('/admin/incidents/:id/status', protect, adminOnly, async (req, res, 
     const [r] = await pool.execute('UPDATE driver_incidents SET status=? WHERE id=? AND school_id=?', [st, req.params.id, req.user.school_id])
     if (!r.affectedRows) return res.status(404).json({ message: 'Not found' })
     res.json({ message: 'Updated' })
+  } catch (e) { next(e) }
+})
+router.get('/admin/summary', protect, adminOnly, async (req, res, next) => {
+  try {
+    const sid = req.user.school_id
+    const [[a]] = await pool.execute(`SELECT SUM(kind='sos' AND status='Open') AS open_sos, SUM(kind='breakdown' AND status='Open') AS open_breakdowns, MAX(CASE WHEN kind='sos' AND status='Open' THEN id END) AS latest_sos_id FROM driver_incidents WHERE school_id=?`, [sid])
+    const [[b]] = await pool.execute(`SELECT COUNT(*) c FROM route_change_requests WHERE school_id=? AND status='Pending'`, [sid])
+    res.json({ open_sos: Number(a.open_sos || 0), open_breakdowns: Number(a.open_breakdowns || 0), pending_changes: Number(b.c), latest_sos_id: a.latest_sos_id || null })
   } catch (e) { next(e) }
 })
 router.get('/admin/route-changes', protect, adminOnly, async (req, res, next) => {
