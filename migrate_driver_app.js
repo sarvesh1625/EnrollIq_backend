@@ -3,7 +3,7 @@
  * Save as: backend/migrate_driver_app.js     Run:  node migrate_driver_app.js
  */
 require('dotenv').config()
-const { pool } = require('./src/db/pool')
+const { pool } = require('./pool')
 
 async function hasCol(t, c) {
   const [r] = await pool.query(`SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?`, [t, c])
