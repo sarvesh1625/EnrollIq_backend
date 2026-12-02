@@ -77,6 +77,7 @@ app.use('/api/diary', require('./routes/diary'))
 app.use('/api/teacher', require('./routes/teacher'))
 
 app.use('/api/parent/transport', require('./routes/parentTransport'))   // must stay ABOVE /api/parent
+app.use('/api/parent',     require('./routes/parentApp'))               // NEW parent app (Enroll Connect) — must stay ABOVE the old parent router
 app.use('/api/parent',     parentRouter)
 app.use('/api/driver',     driverRouter)
 app.use('/api/superadmin/data', require('./routes/superadminData'))   // must stay ABOVE /api/superadmin
@@ -89,12 +90,11 @@ app.use('/api/timetable', require('./routes/timetable'))
 app.use('/api/push', require('./routes/push'))
 app.use('/api/exam-duties', require('./routes/examDuties'))
 app.use('/api/audit', require('./routes/audit'))
+app.use('/api/bot', require('./routes/bot'))
 
 // ── Error Handlers (must be LAST) ─────────────────────────────────────────────
 app.use(require('./middleware/errorHandler').notFound)
 app.use(require('./middleware/errorHandler').errorHandler)
-app.use('/api/bot', require('./routes/bot'))
-app.use('/api/parent', require('./routes/parentApp'))
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
