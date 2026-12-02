@@ -17,6 +17,9 @@ const R = require('../utils/attendanceRange')
 const { sendOtp } = require('../services/smsService')
 const { cleanPhone, validPhone, signParent, parentAuth, ownChild, myChildren, wrap } = require('../middleware/parentAuth')
 const D = require('../services/parentData')
+const { protect } = require('../middleware/auth')
+const ADMIN_ROLES = ['admin', 'principal', 'chairman']
+const needAdmin = (req, res, next) => (ADMIN_ROLES.includes(req.user?.role) ? next() : res.status(403).json({ message: 'Admin access required' }))
 let T = null
 try { T = require('../services/transportEta') } catch { /* optional */ }
 
@@ -317,6 +320,29 @@ router.get('/home', wrap(async (req, res) => {
 }))
 
 /* ───────── leave ───────── */
+/* ───────── attendance report (month/week/year/custom) ───────── */
+router.get('/child/:id/attendance', ownChild, wrap(async (req, res) => {
+  let r
+  try { r = R.resolveRange(req.query) } catch (e) { return res.status(e.status || 400).json({ message: e.message }) }
+  const [recs] = await pool.query(
+    `SELECT DATE_FORMAT(date,'%Y-%m-%d') AS date, status, notes FROM class_attendance
+      WHERE school_id=? AND student_id=? AND date BETWEEN ? AND ? ORDER BY date ASC`, [req.child.school_id, req.child.id, r.from, r.to])
+  const totals = R.emptyCounts()
+  for (const x of recs) { const k = R.STATUS_KEY[x.status]; if (k) totals[k]++ }
+  res.json({
+    student: { id: req.child.id, name: req.child.name, class: req.child.class },
+    range: { range: r.range, from: r.from, to: r.to, label: r.label },
+    totals: { ...totals, percentage: R.percentage(totals), counted: totals.present + totals.late + totals.half_day + totals.absent },
+    records: recs,
+  })
+}))
+
+router.delete('/child/:id/leave/:leaveId', ownChild, wrap(async (req, res) => {
+  const [u] = await pool.query(`UPDATE leave_requests SET status='Cancelled' WHERE id=? AND student_id=? AND school_id=? AND status='Pending'`, [req.params.leaveId, req.child.id, req.child.school_id])
+  if (!u.affectedRows) return res.status(409).json({ message: 'Only a request that is still waiting can be cancelled' })
+  res.json({ message: 'Request cancelled' })
+}))
+
 const LEAVE_TYPES = ['Sick Leave', 'Family Function', 'Travel', 'Medical Appointment', 'Other']
 router.get('/child/:id/leaves', ownChild, wrap(async (req, res) => {
   const [rows] = await pool.query(
@@ -442,9 +468,6 @@ router.get('/calendar', wrap(async (req, res) => {
 }))
 
 /* admin / staff event management (website calendar page will use these) */
-const { protect } = require('../middleware/auth')
-const ADMIN_ROLES = ['admin', 'principal', 'chairman']
-const needAdmin = (req, res, next) => (ADMIN_ROLES.includes(req.user?.role) ? next() : res.status(403).json({ message: 'Admin access required' }))
 
 router.get('/admin/events', protect, needAdmin, wrap(async (req, res) => {
   const [rows] = await pool.query(
@@ -488,6 +511,52 @@ router.delete('/admin/events/:eid', protect, needAdmin, wrap(async (req, res) =>
   const [u] = await pool.query(`DELETE FROM school_events WHERE id=? AND school_id=?`, [req.params.eid, req.user.school_id])
   if (!u.affectedRows) return res.status(404).json({ message: 'Event not found' })
   res.json({ message: 'Deleted' })
+}))
+
+/* ───────── school side: parent logins (admin / principal / chairman) ───────── */
+const PW_CHARS = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789'
+function genPassword() {
+  for (;;) {
+    let p = ''; for (let i = 0; i < 8; i++) p += PW_CHARS[crypto.randomInt(PW_CHARS.length)]
+    if (/[A-Za-z]/.test(p) && /\d/.test(p)) return p
+  }
+}
+router.get('/admin/parents', protect, needAdmin, wrap(async (req, res) => {
+  const q = String(req.query.search || '').trim()
+  const params = [req.user.school_id]; let where = ''
+  if (q) { where = ' AND (s.parent_phone LIKE ? OR s.parent_name LIKE ? OR s.name LIKE ?)'; params.push(`%${q}%`, `%${q}%`, `%${q}%`) }
+  const [rows] = await pool.query(
+    `SELECT s.parent_phone AS phone, MAX(s.parent_name) AS parent_name,
+            GROUP_CONCAT(CONCAT(s.name, ' (', s.class, IFNULL(CONCAT('-', s.section), ''), ')') SEPARATOR ', ') AS children,
+            COUNT(*) AS child_count, MAX(pc.phone IS NOT NULL) AS has_password, MAX(pc.updated_at) AS password_updated
+       FROM students s LEFT JOIN parent_credentials pc ON pc.phone = s.parent_phone
+      WHERE s.school_id=? AND s.status='Active' AND s.parent_phone IS NOT NULL AND s.parent_phone<>'' ${where}
+      GROUP BY s.parent_phone ORDER BY parent_name LIMIT 200`, params)
+  res.json({ parents: rows.map((r) => ({ ...r, has_password: !!Number(r.has_password) })) })
+}))
+// a parent login belongs to the PHONE, so a school may only manage it when no other school also has students on that number
+async function schoolHasPhone(schoolId, phone, res) {
+  const [[r]] = await pool.query(`SELECT SUM(school_id=?) AS mine, SUM(school_id<>?) AS other FROM students WHERE parent_phone=? AND status='Active'`, [schoolId, schoolId, phone])
+  if (!r || !Number(r.mine)) { res.status(404).json({ message: 'No parent with this number in your school' }); return false }
+  if (Number(r.other)) { res.status(409).json({ message: 'This mobile number is also registered with another school, so its password cannot be managed from here. The parent can log in with OTP.' }); return false }
+  return true
+}
+router.post('/admin/parents/:phone/password', protect, needAdmin, wrap(async (req, res) => {
+  const phone = cleanPhone(req.params.phone)
+  if (!validPhone(phone) || !(await schoolHasPhone(req.user.school_id, phone, res))) { if (!res.headersSent) res.status(404).json({ message: 'No parent with this number in your school' }); return }
+  const given = req.body?.password ? String(req.body.password) : ''
+  if (given && !pwOk(given)) return res.status(400).json({ message: 'Password must be 8–64 characters with at least one letter and one number.' })
+  const password = given || genPassword()
+  await pool.query(
+    `INSERT INTO parent_credentials (phone, password_hash) VALUES (?,?) ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash), failed_count=0, locked_until=NULL`,
+    [phone, await bcrypt.hash(password, 10)])
+  res.json({ phone, password, generated: !given })
+}))
+router.delete('/admin/parents/:phone/password', protect, needAdmin, wrap(async (req, res) => {
+  const phone = cleanPhone(req.params.phone)
+  if (!(await schoolHasPhone(req.user.school_id, phone, res))) return
+  await pool.query(`DELETE FROM parent_credentials WHERE phone=?`, [phone])
+  res.json({ message: 'Password removed. The parent can still log in with OTP.' })
 }))
 
 /* ───────── notices ───────── */
