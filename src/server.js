@@ -94,6 +94,7 @@ app.use('/api/audit', require('./routes/audit'))
 app.use(require('./middleware/errorHandler').notFound)
 app.use(require('./middleware/errorHandler').errorHandler)
 app.use('/api/bot', require('./routes/bot'))
+app.use('/api/parent', require('./routes/parentApp'))
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
