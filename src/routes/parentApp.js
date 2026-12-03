@@ -529,7 +529,7 @@ router.get('/admin/parents', protect, needAdmin, wrap(async (req, res) => {
     `SELECT s.parent_phone AS phone, MAX(s.parent_name) AS parent_name,
             GROUP_CONCAT(CONCAT(s.name, ' (', s.class, IFNULL(CONCAT('-', s.section), ''), ')') SEPARATOR ', ') AS children,
             COUNT(*) AS child_count, MAX(pc.phone IS NOT NULL) AS has_password, MAX(pc.updated_at) AS password_updated
-       FROM students s LEFT JOIN parent_credentials pc ON pc.phone = s.parent_phone
+       FROM students s LEFT JOIN parent_credentials pc ON pc.phone COLLATE utf8mb4_unicode_ci = s.parent_phone COLLATE utf8mb4_unicode_ci
       WHERE s.school_id=? AND s.status='Active' AND s.parent_phone IS NOT NULL AND s.parent_phone<>'' ${where}
       GROUP BY s.parent_phone ORDER BY parent_name LIMIT 200`, params)
   res.json({ parents: rows.map((r) => ({ ...r, has_password: !!Number(r.has_password) })) })
