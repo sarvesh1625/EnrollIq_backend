@@ -67,13 +67,29 @@ async function getBuses(req, res, next) {
   } catch (err) { next(err) }
 }
 
+// Hardware tracker IMEI: empty (no tracker) or exactly 15 digits. One IMEI can belong to one bus only.
+function cleanImei(v) {
+  const t = String(v == null ? '' : v).trim()
+  if (!t) return { value: null }
+  if (!/^\d{15}$/.test(t)) return { error: 'GPS device IMEI must be exactly 15 digits' }
+  return { value: t }
+}
+async function imeiTaken(imei, exceptBusId) {
+  if (!imei) return false
+  const [r] = await pool.execute('SELECT id FROM buses WHERE gps_device_id=? AND id<>?', [imei, exceptBusId || 0])
+  return r.length > 0
+}
+
 async function createBus(req, res, next) {
   try {
     const { bus_number, plate_number, capacity, gps_device_id } = req.body
     if (!bus_number) return res.status(400).json({ message: 'bus_number is required' })
+    const imei = cleanImei(gps_device_id)
+    if (imei.error) return res.status(400).json({ message: imei.error })
+    if (await imeiTaken(imei.value)) return res.status(409).json({ message: 'This IMEI is already registered to a bus' })
     const [result] = await pool.execute(
       `INSERT INTO buses (school_id, bus_number, plate_number, capacity, gps_device_id) VALUES (?,?,?,?,?)`,
-      [req.user.school_id, bus_number, plate_number||null, capacity||40, gps_device_id||null]
+      [req.user.school_id, bus_number, plate_number||null, capacity||40, imei.value]
     )
     const [rows] = await pool.execute('SELECT * FROM buses WHERE id=?', [result.insertId])
     res.status(201).json(rows[0])
@@ -86,9 +102,12 @@ async function updateBus(req, res, next) {
     if (!bus_number) return res.status(400).json({ message: 'bus_number is required' })
     const [own] = await pool.execute('SELECT id FROM buses WHERE id=? AND school_id=?', [req.params.id, req.user.school_id])
     if (!own.length) return res.status(404).json({ message: 'Bus not found' })
+    const imei = cleanImei(gps_device_id)
+    if (imei.error) return res.status(400).json({ message: imei.error })
+    if (await imeiTaken(imei.value, req.params.id)) return res.status(409).json({ message: 'This IMEI is already registered to a bus' })
     await pool.execute(
       `UPDATE buses SET bus_number=?, plate_number=?, capacity=?, gps_device_id=? WHERE id=? AND school_id=?`,
-      [bus_number, plate_number||null, capacity||40, gps_device_id||null, req.params.id, req.user.school_id]
+      [bus_number, plate_number||null, capacity||40, imei.value, req.params.id, req.user.school_id]
     )
     const [rows] = await pool.execute('SELECT * FROM buses WHERE id=?', [req.params.id])
     res.json(rows[0])

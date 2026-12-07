@@ -8,6 +8,7 @@
 const express = require('express')
 const router  = express.Router()
 const ctrl    = require('../controllers/trackingController')
+const { ingestDevicePackets } = require('../controllers/deviceIngest')
 const { protect } = require('../middleware/auth')
 const jwt = require('jsonwebtoken')
 const { pool } = require('../db/pool')
@@ -48,5 +49,6 @@ router.get   ('/cameras',     protect, ctrl.listCameras)
 router.post  ('/cameras',     protect, ctrl.createCamera)
 router.put   ('/cameras/:id', protect, ctrl.updateCamera)
 router.delete('/cameras/:id', protect, ctrl.deleteCamera)
+router.post('/device/ingest', ingestDevicePackets)
 
 module.exports = router

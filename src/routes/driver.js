@@ -667,8 +667,14 @@ router.post('/location', driverAuth, driverOnly, needBus, async (req, res, next)
     if (!trip) return res.status(409).json({ message: 'No active trip', active: false })
     const sp = Number.isFinite(Number(speed)) ? Math.max(Number(speed), 0) : 0
     await pool.execute(
-      `INSERT INTO bus_locations (bus_id, latitude, longitude, speed, heading, trip_active, trip_type, driver_name) VALUES (?,?,?,?,?,1,?,?)
-       ON DUPLICATE KEY UPDATE latitude=VALUES(latitude), longitude=VALUES(longitude), speed=VALUES(speed), heading=VALUES(heading), trip_active=1, trip_type=VALUES(trip_type), driver_name=VALUES(driver_name)`,
+      `INSERT INTO bus_locations (bus_id, latitude, longitude, speed, heading, trip_active, trip_type, driver_name, source) VALUES (?,?,?,?,?,1,?,?,'phone')
+       ON DUPLICATE KEY UPDATE
+         latitude=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, latitude, VALUES(latitude)),
+         longitude=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, longitude, VALUES(longitude)),
+         speed=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, speed, VALUES(speed)),
+         heading=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, heading, VALUES(heading)),
+         trip_active=1, trip_type=VALUES(trip_type), driver_name=VALUES(driver_name),
+         source=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, 'device', 'phone')`,
       [d.bus_id, lat, lng, sp, Number.isFinite(Number(heading)) ? Number(heading) : 0, trip.trip_type, d.name])
     pool.execute(`INSERT INTO bus_location_history (bus_id, latitude, longitude, speed) VALUES (?,?,?,?)`, [d.bus_id, lat, lng, sp]).catch(() => {})
     res.json({ ok: true })

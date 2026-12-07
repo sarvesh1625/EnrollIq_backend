@@ -31,10 +31,15 @@ exports.updateLocation = async (req, res, next) => {
     if (!bus) return res.status(404).json({ message: 'Bus not found' })
 
     await pool.execute(
-      `INSERT INTO bus_locations (bus_id, latitude, longitude, speed, heading, trip_active)
-       VALUES (?,?,?,?,?,1)
-       ON DUPLICATE KEY UPDATE latitude=VALUES(latitude), longitude=VALUES(longitude),
-         speed=VALUES(speed), heading=VALUES(heading), trip_active=1`,
+      `INSERT INTO bus_locations (bus_id, latitude, longitude, speed, heading, trip_active, source)
+       VALUES (?,?,?,?,?,1,'phone')
+       ON DUPLICATE KEY UPDATE
+         latitude=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, latitude, VALUES(latitude)),
+         longitude=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, longitude, VALUES(longitude)),
+         speed=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, speed, VALUES(speed)),
+         heading=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, heading, VALUES(heading)),
+         trip_active=1,
+         source=IF(source='device' AND updated_at > NOW() - INTERVAL 120 SECOND, 'device', 'phone')`,
       [busId, latitude, longitude, speed, heading])
 
     // breadcrumb (best-effort)
@@ -68,7 +73,7 @@ exports.listLiveBuses = async (req, res, next) => {
       SELECT b.id AS bus_id, b.bus_number, b.plate_number, b.gps_device_id,
              l.latitude, l.longitude, l.speed, l.heading,
              l.trip_active, l.trip_type, l.driver_name, l.updated_at,
-             l.ignition, l.satellites, l.battery, l.source, l.address,
+             l.ignition, l.satellites, l.battery, l.source, l.address, l.device_time, l.power,
              r.route_name
       FROM buses b
       LEFT JOIN bus_locations l ON l.bus_id = b.id
@@ -76,12 +81,12 @@ exports.listLiveBuses = async (req, res, next) => {
       WHERE b.school_id = ?
       GROUP BY b.id
       ORDER BY l.trip_active DESC, b.bus_number`, [req.user.school_id])
-    // A bus is "live" if it reported a location in the last 30s.
-    // For a GPS device this means the device is powered + has signal;
-    // for a phone it means the driver has a trip running.
+    // A bus is "live" if it reported recently. A hardware tracker reports every ~10-60 s while moving and much
+    // less often when parked (ignition off), so it gets a longer window; a phone reports every few seconds.
     const now = Date.now()
     rows.forEach(r => {
-      const fresh = r.updated_at && (now - new Date(r.updated_at).getTime() < 30000)
+      const limit = r.source === 'device' ? (r.ignition === 0 ? 1800000 : 120000) : 30000
+      const fresh = r.updated_at && (now - new Date(r.updated_at).getTime() < limit)
       r.is_live   = !!fresh
       r.is_online = !!fresh                                   // device reachable
       // signal quality bucket from satellite count (device only)
