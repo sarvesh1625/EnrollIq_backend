@@ -11,7 +11,9 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit:    10,
   queueLimit:         0,
-  timezone:           '+05:30',
+  // The database stores UTC (NOW() = UTC_TIMESTAMP() on Hostinger). Reading it as UTC means every
+  // timestamp reaches the browser as the correct moment, and each screen shows it in the viewer's local time.
+  timezone:           '+00:00',
 })
 
 /*

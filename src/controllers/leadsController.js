@@ -53,7 +53,6 @@ async function getLeads(req, res, next) {
 async function getLeadStats(req, res, next) {
   try {
     const schoolId = req.user.school_id
-    const today    = new Date().toISOString().slice(0, 10)
 
     // Scope to the active academic year — must match getLeads' filtering,
     // otherwise the dashboard total can include leads (e.g. from bulk imports
@@ -63,7 +62,27 @@ async function getLeadStats(req, res, next) {
     let yearParams = [schoolId]
     if (activeYear) { yearWhere += ' AND academic_year_id=?'; yearParams.push(activeYear.id) }
 
-    const [[td]]  = await pool.execute(`SELECT COUNT(*) AS c FROM leads WHERE ${yearWhere} AND DATE(created_at)=?`, [...yearParams, today])
+    // Lead counts for Today / Last 7 days / This month / This year, split Hot/Warm/Cold.
+    // The database stores UTC, so day boundaries are worked out on the India (IST, +05:30) calendar.
+    const NOW_IST = 'DATE_ADD(UTC_TIMESTAMP(), INTERVAL 330 MINUTE)'
+    const CR_IST  = 'DATE_ADD(created_at, INTERVAL 330 MINUTE)'
+    const PERIOD_SQL = {
+      today: `DATE(${CR_IST}) = DATE(${NOW_IST})`,
+      week:  `DATE(${CR_IST}) >= DATE_SUB(DATE(${NOW_IST}), INTERVAL 6 DAY)`,
+      month: `DATE_FORMAT(${CR_IST}, '%Y-%m') = DATE_FORMAT(${NOW_IST}, '%Y-%m')`,
+      year:  `YEAR(${CR_IST}) = YEAR(${NOW_IST})`,
+    }
+    const periodCols = Object.entries(PERIOD_SQL).flatMap(([k, cond]) => [
+      `COALESCE(SUM(${cond}), 0) AS ${k}_total`,
+      `COALESCE(SUM((${cond}) AND ai_label = 'Hot'), 0) AS ${k}_hot`,
+      `COALESCE(SUM((${cond}) AND ai_label = 'Warm'), 0) AS ${k}_warm`,
+      `COALESCE(SUM((${cond}) AND ai_label = 'Cold'), 0) AS ${k}_cold`,
+    ]).join(', ')
+    const [[pr]] = await pool.execute(`SELECT ${periodCols} FROM leads WHERE ${yearWhere}`, yearParams)
+    const periods = {}
+    Object.keys(PERIOD_SQL).forEach(k => {
+      periods[k] = { total: Number(pr[`${k}_total`]), hot: Number(pr[`${k}_hot`]), warm: Number(pr[`${k}_warm`]), cold: Number(pr[`${k}_cold`]) }
+    })
     const [[hot]] = await pool.execute(`SELECT COUNT(*) AS c FROM leads WHERE ${yearWhere} AND ai_label='Hot' AND status NOT IN ('Admission','Lost')`, yearParams)
     const [[vis]] = await pool.execute(`SELECT COUNT(*) AS c FROM leads WHERE ${yearWhere} AND status='Campus Visit'`, yearParams)
     const [[adm]] = await pool.execute(`SELECT COUNT(*) AS c FROM leads WHERE ${yearWhere} AND status='Admission'`, yearParams)
@@ -80,7 +99,8 @@ async function getLeadStats(req, res, next) {
 
     const total = tot.c, admissions = adm.c
     res.json({
-      today_leads:     td.c,
+      today_leads:     periods.today.total,
+      periods,
       hot_leads:       hot.c,
       visits_booked:   vis.c,
       admissions,
