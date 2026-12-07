@@ -54,7 +54,10 @@ async function check(token, phone) {
   try { r = await post('https://control.msg91.com/api/v5/widget/verifyAccessToken', { authkey: process.env.MSG91_AUTHKEY, 'access-token': token }) }
   catch { return { ok: false, status: 502, message: 'Could not verify the OTP right now. Please try again.' } }
   const j = r.json
-  if (!j || r.status >= 400 || String(j.type || '').toLowerCase() === 'error') return { ok: false, status: 400, message: 'OTP verification failed. Please try again.' }
+  if (!j || r.status >= 400 || String(j.type || '').toLowerCase() === 'error') {
+    console.error('[enquiryOtp] MSG91 verifyAccessToken refused: http', r.status, JSON.stringify(j || null).slice(0, 300))
+    return { ok: false, status: 400, message: 'OTP verification failed. Please try again.' }
+  }
   // the verified number must be the one on the form
   const seen = [...collect(j), ...collect(jwtPayload(token))].map(last10).filter((d) => d.length === 10 && /^[6-9]/.test(d))
   if (seen.length && !seen.includes(ph)) return { ok: false, status: 400, message: 'The verified number does not match the phone number entered' }
