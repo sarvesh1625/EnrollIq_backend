@@ -90,10 +90,18 @@ router.get('/schools/:id', async (req, res, next) => {
   } catch(err){next(err)}
 })
 
+// tells the enquiry form whether to ask for an OTP (and which MSG91 widget to use)
+router.get('/otp-config', (req, res) => res.json(require('../services/enquiryOtp').publicConfig()))
+
 router.post('/enquire', async (req, res, next) => {
   try {
     const {school_id,parent_name,phone,email,child_grade,area,message} = req.body
     if (!school_id||!parent_name||!phone) return res.status(400).json({message:'school_id, parent_name and phone required'})
+    const enquiryOtp = require('../services/enquiryOtp')
+    if (enquiryOtp.enabled()) {
+      const chk = await enquiryOtp.check(req.body.otp_token, phone)
+      if (!chk.ok) return res.status(chk.status || 400).json({ message: chk.message })
+    }
     const [schools] = await pool.execute('SELECT id,name FROM schools WHERE id=?',[school_id])
     if (!schools.length) return res.status(404).json({message:'School not found'})
 
