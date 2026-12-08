@@ -36,9 +36,19 @@ async function uploadAndGradePages(req, res, next) {
     }
 
     let questions = [], maxMarks = 100
-    if (paper_id) {
-      const [[paper]] = await pool.execute('SELECT id FROM question_papers WHERE id=? AND school_id=? AND exam_id=?', [paper_id, schoolId, exam_id])
-      if (!paper) return res.status(404).json({ message: 'Question paper not found for this exam' })
+    // the paper to grade against: the one chosen on screen, else the newest APPROVED paper for this exam + subject
+    let paperId = paper_id || null
+    if (paperId) {
+      const [[paper]] = await pool.execute('SELECT id FROM question_papers WHERE id=? AND school_id=? AND exam_id=? AND subject_id=?', [paperId, schoolId, exam_id, subject_id])
+      if (!paper) return res.status(404).json({ message: 'That question paper does not belong to this exam and subject' })
+    } else {
+      const [[latest]] = await pool.execute(
+        "SELECT id FROM question_papers WHERE school_id=? AND exam_id=? AND subject_id=? AND status='Approved' ORDER BY created_at DESC, id DESC LIMIT 1",
+        [schoolId, exam_id, subject_id])
+      if (latest) paperId = latest.id
+    }
+    if (paperId) {
+      const paper_id = paperId
       const [rows] = await pool.execute('SELECT * FROM exam_questions WHERE paper_id=? ORDER BY question_number', [paper_id])
       questions = rows.map(q => ({ ...q, options: q.options ? (typeof q.options === 'string' ? JSON.parse(q.options) : q.options) : null }))
       maxMarks = questions.reduce((s, q) => s + Number(q.marks || 0), 0) || 100
@@ -55,7 +65,7 @@ async function uploadAndGradePages(req, res, next) {
       `INSERT INTO answer_sheets
          (school_id, exam_id, student_id, subject_id, paper_id, image_path, extracted_text, ai_marks, max_marks, ai_feedback, question_breakdown, status, graded_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,'Graded', NOW())`,
-      [schoolId, exam_id, student_id, subject_id, paper_id || null, label, result.transcript || null,
+      [schoolId, exam_id, student_id, subject_id, paperId, label, result.transcript || null,
        result.total_marks_awarded, result.max_marks || maxMarks, result.overall_feedback || null,
        JSON.stringify(result.questions || [])])
 
