@@ -172,14 +172,17 @@ exports.reassign = wrap(async (req, res) => {
 exports.workload = wrap(async (req, res) => {
   if (!isMgr(req)) return deny(res)
   const examId = Number(req.query.exam_id) || 0
+  // only duties of the chosen exam are counted (examId 0 = all exams)
   const [rows] = await pool.query(
-    `SELECT u.id, u.name, COUNT(d.id) AS duties,
-            ROUND(COALESCE(SUM(TIME_TO_SEC(TIMEDIFF(x.end_time, x.start_time))),0)/3600, 1) AS hours,
-            SUM(d.status='swap_requested') AS swaps, SUM(d.status='assigned') AS unconfirmed
-       FROM users u LEFT JOIN exam_duties d ON d.user_id=u.id AND d.school_id=u.school_id
-       LEFT JOIN exam_sessions x ON x.id=d.session_id AND (?=0 OR x.exam_id=?)
+    `SELECT u.id, u.name, COUNT(t.sid) AS duties,
+            ROUND(COALESCE(SUM(TIME_TO_SEC(TIMEDIFF(t.end_time, t.start_time))),0)/3600, 1) AS hours,
+            SUM(t.status='swap_requested') AS swaps, SUM(t.status='assigned') AS unconfirmed
+       FROM users u
+       LEFT JOIN (SELECT d.user_id, d.status, x.id AS sid, x.start_time, x.end_time
+                    FROM exam_duties d JOIN exam_sessions x ON x.id=d.session_id
+                   WHERE d.school_id=? AND (?=0 OR x.exam_id=?)) t ON t.user_id=u.id
       WHERE u.school_id=? AND u.is_active=1 AND u.role IN ('teacher','staff')
-      GROUP BY u.id, u.name ORDER BY duties ASC, u.name`, [examId, examId, req.user.school_id])
+      GROUP BY u.id, u.name ORDER BY duties ASC, u.name`, [req.user.school_id, examId, examId, req.user.school_id])
   res.json(rows.map((r) => ({ ...r, duties: Number(r.duties), hours: Number(r.hours), swaps: Number(r.swaps || 0), unconfirmed: Number(r.unconfirmed || 0) })))
 })
 exports.staff = wrap(async (req, res) => {

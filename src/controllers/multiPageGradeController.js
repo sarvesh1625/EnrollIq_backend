@@ -37,6 +37,8 @@ async function uploadAndGradePages(req, res, next) {
 
     let questions = [], maxMarks = 100
     if (paper_id) {
+      const [[paper]] = await pool.execute('SELECT id FROM question_papers WHERE id=? AND school_id=? AND exam_id=?', [paper_id, schoolId, exam_id])
+      if (!paper) return res.status(404).json({ message: 'Question paper not found for this exam' })
       const [rows] = await pool.execute('SELECT * FROM exam_questions WHERE paper_id=? ORDER BY question_number', [paper_id])
       questions = rows.map(q => ({ ...q, options: q.options ? (typeof q.options === 'string' ? JSON.parse(q.options) : q.options) : null }))
       maxMarks = questions.reduce((s, q) => s + Number(q.marks || 0), 0) || 100

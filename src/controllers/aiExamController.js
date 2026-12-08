@@ -72,10 +72,13 @@ async function createPaper(req, res, next) {
 
     const [[subject]] = await pool.execute('SELECT name FROM subjects WHERE id=? AND school_id=?', [subject_id, schoolId])
     if (!subject) return res.status(404).json({ message: 'Subject not found' })
+    const [[exam]] = await pool.execute('SELECT id FROM exams WHERE id=? AND school_id=?', [exam_id, schoolId])
+    if (!exam) return res.status(404).json({ message: 'Exam not found' })
 
     const questions = await generateQuestionPaper({
       subject: subject.name, class_name, topics, difficulty, total_marks, question_mix,
     })
+    if (!Array.isArray(questions) || !questions.length) throw new Error('AI did not return a valid question list')
 
     const [paperResult] = await pool.execute(
       `INSERT INTO question_papers (school_id, exam_id, subject_id, class_name, topics, difficulty, total_marks, generated_by)
@@ -84,17 +87,24 @@ async function createPaper(req, res, next) {
     )
     const paperId = paperResult.insertId
 
-    for (const q of questions) {
-      await pool.execute(
-        `INSERT INTO exam_questions (paper_id, question_number, question_text, question_type, options, correct_answer, marks)
-         VALUES (?,?,?,?,?,?,?)`,
-        [paperId, q.question_number, q.question_text, q.question_type || 'Short Answer',
-         q.options ? JSON.stringify(q.options) : null, q.correct_answer || null, q.marks || 1]
-      )
+    // all questions in ONE statement: either the whole paper is saved or none of it
+    try {
+      const asText = (v) => (v == null ? null : typeof v === 'string' ? v : JSON.stringify(v))
+      const rows = questions.map((q, i) => [
+        paperId, Number(q.question_number) || i + 1, String(q.question_text || '').slice(0, 5000),
+        String(q.question_type || 'Short Answer').slice(0, 20),
+        q.options ? JSON.stringify(q.options) : null, asText(q.correct_answer),
+        Number(q.marks) > 0 ? Math.round(Number(q.marks)) : 1,
+      ])
+      await pool.query(
+        'INSERT INTO exam_questions (paper_id, question_number, question_text, question_type, options, correct_answer, marks) VALUES ?', [rows])
+    } catch (e) {
+      await pool.query('DELETE FROM question_papers WHERE id=?', [paperId]).catch(() => {})
+      throw e
     }
 
     const [savedQuestions] = await pool.execute('SELECT * FROM exam_questions WHERE paper_id=? ORDER BY question_number', [paperId])
-    res.status(201).json({ paper_id: paperId, questions: savedQuestions })
+    res.status(201).json({ paper_id: paperId, questions: savedQuestions.map(q => ({ ...q, options: safeParseOptions(q.options) })) })
   } catch (err) {
     if (err.message?.includes('did not return a valid question list') || err instanceof SyntaxError) {
       return res.status(502).json({ message: 'AI could not generate a valid question paper. Try again or adjust the topics.' })
@@ -121,10 +131,44 @@ async function listPapers(req, res, next) {
 // GET /api/ai-exams/papers/:id/questions
 async function getPaperQuestions(req, res, next) {
   try {
+    // only papers of the caller's own school
     const [questions] = await pool.execute(
-      'SELECT * FROM exam_questions WHERE paper_id=? ORDER BY question_number', [req.params.id]
+      `SELECT eq.* FROM exam_questions eq JOIN question_papers qp ON qp.id = eq.paper_id
+        WHERE eq.paper_id=? AND qp.school_id=? ORDER BY eq.question_number`, [req.params.id, req.user.school_id]
     )
     res.json(questions.map(q => ({ ...q, options: safeParseOptions(q.options) })))
+  } catch (err) { next(err) }
+}
+
+// PUT /api/ai-exams/questions/:id   { question_text, marks, options, correct_answer }
+async function updateQuestion(req, res, next) {
+  try {
+    const { question_text, marks, options, correct_answer } = req.body
+    const text = String(question_text ?? '').trim()
+    if (!text) return res.status(400).json({ message: 'Question text cannot be empty' })
+    const m = Number(marks)
+    if (!Number.isFinite(m) || m < 0 || m > 1000) return res.status(400).json({ message: 'Marks must be a number between 0 and 1000' })
+    const [[q]] = await pool.execute(
+      `SELECT eq.id FROM exam_questions eq JOIN question_papers qp ON qp.id = eq.paper_id WHERE eq.id=? AND qp.school_id=?`,
+      [req.params.id, req.user.school_id])
+    if (!q) return res.status(404).json({ message: 'Question not found' })
+    const opts = Array.isArray(options) ? options.map(o => String(o)) : null
+    await pool.execute(
+      'UPDATE exam_questions SET question_text=?, marks=?, options=?, correct_answer=? WHERE id=?',
+      [text.slice(0, 5000), Math.round(m), opts ? JSON.stringify(opts) : null, correct_answer == null ? null : String(correct_answer), q.id])
+    res.json({ message: 'Question updated' })
+  } catch (err) { next(err) }
+}
+
+// DELETE /api/ai-exams/questions/:id
+async function deleteQuestion(req, res, next) {
+  try {
+    const [[q]] = await pool.execute(
+      `SELECT eq.id FROM exam_questions eq JOIN question_papers qp ON qp.id = eq.paper_id WHERE eq.id=? AND qp.school_id=?`,
+      [req.params.id, req.user.school_id])
+    if (!q) return res.status(404).json({ message: 'Question not found' })
+    await pool.execute('DELETE FROM exam_questions WHERE id=?', [q.id])
+    res.json({ message: 'Question deleted' })
   } catch (err) { next(err) }
 }
 
@@ -217,28 +261,48 @@ async function approveAnswerSheet(req, res, next) {
     const gate = await marksGate(sheet.exam_id, req.user.school_id, req.user.role)
     if (gate.message) return res.status(gate.code).json({ message: gate.message })
 
-    const finalMarks = marks_override !== undefined ? marks_override : sheet.ai_marks
-    const grade = calcGrade(finalMarks, sheet.max_marks)
+    // no correction (undefined / null / blank) → keep the AI's marks; a correction must be a number from 0 to the maximum
+    const maxMarks = Number(sheet.max_marks) || 100
+    let finalMarks = sheet.ai_marks == null ? null : Number(sheet.ai_marks)
+    if (marks_override !== undefined && marks_override !== null && marks_override !== '') {
+      finalMarks = Number(marks_override)
+      if (!Number.isFinite(finalMarks) || finalMarks < 0 || finalMarks > maxMarks)
+        return res.status(400).json({ message: `Marks must be between 0 and ${maxMarks}` })
+    }
+    if (finalMarks === null || !Number.isFinite(finalMarks))
+      return res.status(400).json({ message: 'This sheet has no marks to approve yet.' })
+    const grade = calcGrade(finalMarks, maxMarks)
 
     await pool.execute(`
       INSERT INTO exam_marks (school_id, exam_id, student_id, subject_id, marks, max_marks, grade, entered_by)
       VALUES (?,?,?,?,?,?,?,?)
       ON DUPLICATE KEY UPDATE marks=VALUES(marks), max_marks=VALUES(max_marks), grade=VALUES(grade), entered_by=VALUES(entered_by)
-    `, [sheet.school_id, sheet.exam_id, sheet.student_id, sheet.subject_id, finalMarks, sheet.max_marks, grade, req.user.id])
+    `, [sheet.school_id, sheet.exam_id, sheet.student_id, sheet.subject_id, finalMarks, maxMarks, grade, req.user.id])
 
-    await pool.execute(`UPDATE answer_sheets SET status='Approved', reviewed_by=? WHERE id=? AND school_id=?`, [req.user.id, req.params.id, req.user.school_id])
+    await pool.execute(`UPDATE answer_sheets SET status='Approved', final_marks=?, reviewed_by=? WHERE id=? AND school_id=?`, [finalMarks, req.user.id, req.params.id, req.user.school_id])
 
     // notify parent that results are published
     try {
       const [[st]] = await pool.execute('SELECT id, name, parent_phone FROM students WHERE id=?', [sheet.student_id])
       if (st?.parent_phone) {
-        notifyParent({ schoolId: sheet.school_id, studentId: st.id, parentPhone: st.parent_phone,
+        Promise.resolve(notifyParent({ schoolId: sheet.school_id, studentId: st.id, parentPhone: st.parent_phone,
           type: 'test_graded', title: `Results published for ${st.name}`,
-          body: `Marks: ${finalMarks} · Grade ${grade}`, link: 'results' })
+          body: `Marks: ${finalMarks} · Grade ${grade}`, link: 'results' })).catch(() => {})
       }
     } catch {}
 
     res.json({ message: 'Marks approved and saved', marks: finalMarks, grade })
+  } catch (err) { next(err) }
+}
+
+// DELETE /api/ai-exams/answer-sheets/:id — remove a sheet that is not approved yet (retake / re-upload)
+async function deleteAnswerSheet(req, res, next) {
+  try {
+    const [[sheet]] = await pool.execute('SELECT id, status FROM answer_sheets WHERE id=? AND school_id=?', [req.params.id, req.user.school_id])
+    if (!sheet) return res.status(404).json({ message: 'Answer sheet not found' })
+    if (sheet.status === 'Approved') return res.status(409).json({ message: 'These marks are already approved and saved, so the sheet cannot be removed.' })
+    await pool.execute('DELETE FROM answer_sheets WHERE id=? AND school_id=?', [sheet.id, req.user.school_id])
+    res.json({ message: 'Removed' })
   } catch (err) { next(err) }
 }
 
@@ -307,7 +371,7 @@ async function getInsights(req, res, next) {
 
 module.exports = {
   extractTopics,
-  createPaper, listPapers, getPaperQuestions, approvePaper,
-  uploadAndGrade, listAnswerSheets, approveAnswerSheet,
+  createPaper, listPapers, getPaperQuestions, approvePaper, updateQuestion, deleteQuestion,
+  uploadAndGrade, listAnswerSheets, approveAnswerSheet, deleteAnswerSheet,
   getInsights,
 }

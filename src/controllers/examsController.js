@@ -3,11 +3,29 @@ const { schoolActiveYear } = require('../services/academicYear')
 const { notifyParent } = require('../services/notificationService')
 const { marksGate, isManager } = require('../services/marksLock')
 
+const istToday = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+// Upcoming / Ongoing / Completed worked out from the dates (and from the marks being verified), so it is never stale
+function examStatus(e, today) {
+  if (e.marks_status === 'verified') return 'Completed'
+  const s = e.start_ymd, last = e.end_ymd || e.start_ymd
+  if (!s) return e.status || 'Upcoming'
+  if (today < s) return 'Upcoming'
+  if (today > last) return 'Completed'
+  return 'Ongoing'
+}
+// "2026-27" style label from a date: the academic year starts in April
+function academicYearLabel(ymd) {
+  const y = Number(ymd.slice(0, 4)), m = Number(ymd.slice(5, 7))
+  const start = m >= 4 ? y : y - 1
+  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`
+}
+
 // GET /api/exams
 async function getExams(req, res, next) {
   try {
     const [exams] = await pool.execute(`
       SELECT e.*,
+             DATE_FORMAT(e.start_date, '%Y-%m-%d') AS start_ymd, DATE_FORMAT(e.end_date, '%Y-%m-%d') AS end_ymd,
              COUNT(DISTINCT em.student_id) AS students_appeared,
              COUNT(DISTINCT em.subject_id) AS subjects_count
       FROM   exams e
@@ -16,7 +34,9 @@ async function getExams(req, res, next) {
       GROUP  BY e.id
       ORDER  BY e.start_date DESC
     `, [req.user.school_id, (await schoolActiveYear(req.user.school_id))?.id || null])
-    res.json(exams)
+    const [[school]] = await pool.execute('SELECT name FROM schools WHERE id=?', [req.user.school_id])
+    const today = istToday()
+    res.json(exams.map(e => ({ ...e, status: examStatus(e, today), school_name: school?.name || null })))
   } catch (err) { next(err) }
 }
 
@@ -24,12 +44,18 @@ async function getExams(req, res, next) {
 async function createExam(req, res, next) {
   try {
     const { name, class_name, exam_type, start_date, end_date, academic_year } = req.body
-    if (!name) return res.status(400).json({ message: 'name is required' })
+    const nm = String(name || '').trim()
+    if (!nm) return res.status(400).json({ message: 'name is required' })
+    if (nm.length > 150) return res.status(400).json({ message: 'Exam name is too long (150 characters at most)' })
+    const D = /^\d{4}-\d{2}-\d{2}$/
+    if ((start_date && !D.test(start_date)) || (end_date && !D.test(end_date))) return res.status(400).json({ message: 'Dates must look like 2026-12-31' })
+    if (start_date && end_date && end_date < start_date) return res.status(400).json({ message: 'End date cannot be before the start date' })
+    const yearLabel = /^\d{4}-\d{2}$/.test(academic_year || '') ? academic_year : academicYearLabel(start_date || istToday())
 
     const [result] = await pool.execute(
       `INSERT INTO exams (school_id, name, class_name, exam_type, start_date, end_date, academic_year, academic_year_id)
        VALUES (?,?,?,?,?,?,?,?)`,
-      [req.user.school_id, name, class_name||null, exam_type||'Unit Test', start_date||null, end_date||null, academic_year||'2025-26', (await schoolActiveYear(req.user.school_id))?.id || null]
+      [req.user.school_id, nm, class_name||null, exam_type||'Unit Test', start_date||null, end_date||null, yearLabel, (await schoolActiveYear(req.user.school_id))?.id || null]
     )
     const [rows] = await pool.execute('SELECT * FROM exams WHERE id=?', [result.insertId])
     res.status(201).json(rows[0])
@@ -51,10 +77,16 @@ async function getSubjects(req, res, next) {
 async function createSubject(req, res, next) {
   try {
     const { name, code, class_name, max_marks } = req.body
-    if (!name) return res.status(400).json({ message: 'name is required' })
+    const nm = String(name || '').trim()
+    if (!nm) return res.status(400).json({ message: 'name is required' })
+    if (nm.length > 100) return res.status(400).json({ message: 'Subject name is too long (100 characters at most)' })
+    const mx = max_marks === undefined || max_marks === '' || max_marks === null ? 100 : Number(max_marks)
+    if (!Number.isInteger(mx) || mx < 1 || mx > 1000) return res.status(400).json({ message: 'Max marks must be a whole number from 1 to 1000' })
+    const [dup] = await pool.execute('SELECT id FROM subjects WHERE school_id=? AND LOWER(name)=LOWER(?) AND class_name <=> ?', [req.user.school_id, nm, class_name || null])
+    if (dup.length) return res.status(409).json({ message: 'This subject already exists for that class' })
     const [result] = await pool.execute(
       `INSERT INTO subjects (school_id, name, code, class_name, max_marks) VALUES (?,?,?,?,?)`,
-      [req.user.school_id, name, code||null, class_name||null, max_marks||100]
+      [req.user.school_id, nm, String(code || '').trim().slice(0, 20) || null, class_name||null, mx]
     )
     const [rows] = await pool.execute('SELECT * FROM subjects WHERE id=?', [result.insertId])
     res.status(201).json(rows[0])
@@ -75,31 +107,32 @@ async function enterMarks(req, res, next) {
     const gate = await marksGate(examId, schoolId, req.user.role)
     if (gate.message) return res.status(gate.code).json({ message: gate.message })
 
-    // every student / subject must belong to this school; marks must be 0..max
+    if (!marks.length) return res.json({ message: 'Marks saved for 0 entries' })
+    if (marks.length > 5000) return res.status(400).json({ message: 'Too many entries in one save' })
+
+    // every student / subject must belong to this school; marks must be 0..(the subject's own maximum, from the database)
     const sids = [...new Set(marks.map(m => Number(m.student_id)))], subs = [...new Set(marks.map(m => Number(m.subject_id)))]
-    if (sids.length && subs.length) {
-      const [okS] = await pool.query('SELECT id FROM students WHERE school_id=? AND id IN (?)', [schoolId, sids])
-      const [okU] = await pool.query('SELECT id FROM subjects WHERE school_id=? AND id IN (?)', [schoolId, subs])
-      const S = new Set(okS.map(r => r.id)), U = new Set(okU.map(r => r.id))
-      for (const m of marks) {
-        if (!S.has(Number(m.student_id)) || !U.has(Number(m.subject_id))) return res.status(404).json({ message: 'Student or subject not found' })
-        const mx = Number(m.max_marks || 100), v = Number(m.marks)
-        if (!Number.isFinite(v) || v < 0 || v > mx) return res.status(400).json({ message: `Marks must be between 0 and ${mx}` })
-      }
-    }
-
-    let saved = 0
+    if ([...sids, ...subs].some(v => !Number.isInteger(v))) return res.status(400).json({ message: 'Invalid student or subject' })
+    const [okS] = await pool.query('SELECT id FROM students WHERE school_id=? AND id IN (?)', [schoolId, sids])
+    const [okU] = await pool.query('SELECT id, max_marks FROM subjects WHERE school_id=? AND id IN (?)', [schoolId, subs])
+    const S = new Set(okS.map(r => r.id)), U = new Map(okU.map(r => [r.id, Number(r.max_marks) || 100]))
+    const rows = []
     for (const m of marks) {
-      const grade = calcGrade(m.marks, m.max_marks || 100)
-      await pool.execute(`
-        INSERT INTO exam_marks (school_id, exam_id, student_id, subject_id, marks, max_marks, grade, entered_by)
-        VALUES (?,?,?,?,?,?,?,?)
-        ON DUPLICATE KEY UPDATE marks=VALUES(marks), max_marks=VALUES(max_marks), grade=VALUES(grade), entered_by=VALUES(entered_by)
-      `, [schoolId, examId, m.student_id, m.subject_id, m.marks, m.max_marks||100, grade, req.user.id])
-      saved++
+      const sid = Number(m.student_id), sub = Number(m.subject_id)
+      if (!S.has(sid) || !U.has(sub)) return res.status(404).json({ message: 'Student or subject not found' })
+      const mx = U.get(sub), v = Number(m.marks)
+      if (m.marks === '' || m.marks === null || !Number.isFinite(v) || v < 0 || v > mx) return res.status(400).json({ message: `Marks must be between 0 and ${mx}` })
+      rows.push([schoolId, examId, sid, sub, v, mx, calcGrade(v, mx), req.user.id])
     }
 
-    res.json({ message: `Marks saved for ${saved} entries` })
+    // one statement: everything is saved, or nothing is
+    await pool.query(`
+      INSERT INTO exam_marks (school_id, exam_id, student_id, subject_id, marks, max_marks, grade, entered_by)
+      VALUES ?
+      ON DUPLICATE KEY UPDATE marks=VALUES(marks), max_marks=VALUES(max_marks), grade=VALUES(grade), entered_by=VALUES(entered_by)
+    `, [rows])
+
+    res.json({ message: `Marks saved for ${rows.length} entries` })
   } catch (err) { next(err) }
 }
 
@@ -167,6 +200,10 @@ async function generateReportCards(req, res, next) {
       return res.status(409).json({ message: 'Report cards can only be generated after the marks are verified. Submit the marks, then the principal verifies them.' })
     const examName = examRow?.name || 'exam'
 
+    // parents are told only the FIRST time a student's report card is made, not on every re-generate
+    const [existing] = await pool.execute('SELECT student_id FROM report_cards WHERE exam_id=? AND school_id=?', [examId, schoolId])
+    const hadCard = new Set(existing.map(r => r.student_id))
+
     // Get all students who appeared
     const [students] = await pool.execute(`
       SELECT DISTINCT student_id FROM exam_marks WHERE exam_id=? AND school_id=?
@@ -203,7 +240,7 @@ async function generateReportCards(req, res, next) {
       // Notify the parent that this student's report card is ready
       try {
         const [[st]] = await pool.execute('SELECT parent_phone FROM students WHERE id=? AND school_id=?', [student_id, schoolId])
-        if (st?.parent_phone) {
+        if (st?.parent_phone && !hadCard.has(student_id)) {
           await notifyParent({
             schoolId, studentId: student_id, parentPhone: st.parent_phone,
             type: 'test_graded',
@@ -223,11 +260,15 @@ async function generateReportCards(req, res, next) {
       ORDER BY s.class, rc.percentage DESC
     `, [examId, schoolId])
 
-    let rank = 1, prevClass = '', prevPct = -1
+    // students with the same percentage share a rank (1, 1, 3 …)
+    let pos = 0, rank = 0, prevClass = null, prevPct = null
     for (const card of cards) {
-      if (card.class !== prevClass) { rank = 1; prevClass = card.class }
+      if (card.class !== prevClass) { pos = 0; rank = 0; prevClass = card.class; prevPct = null }
+      pos++
+      const p = Number(card.percentage)
+      if (prevPct === null || p !== prevPct) rank = pos
+      prevPct = p
       await pool.execute('UPDATE report_cards SET rank_in_class=? WHERE id=?', [rank, card.id])
-      rank++
     }
 
     res.json({ message: `Generated ${generated} report cards`, count: generated })
