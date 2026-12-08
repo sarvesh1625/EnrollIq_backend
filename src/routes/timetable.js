@@ -13,5 +13,6 @@ router.get   ('/me',      ctrl.mine)
 router.get   ('/',        ctrl.getClass)
 router.put   ('/class',   ctrl.saveClass)
 router.delete('/class',   ctrl.clearClass)
-
+router.post  ('/classes', ctrl.createClass)    // admin only: add a class / section
+router.delete('/classes', ctrl.deleteClass)    // admin only: remove an empty class
 module.exports = router
