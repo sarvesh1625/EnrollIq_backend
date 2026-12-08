@@ -12,8 +12,9 @@
  */
 const fs = require('fs')
 const { pool } = require('../db/pool')
-const pdfParse = require('pdf-parse')
-const { PDFDocument } = require('pdf-lib')
+// loaded only when a book is actually read, so a missing package can never stop the server from starting
+const pdfParse = (...a) => require('pdf-parse')(...a)
+const pdfLib = () => require('pdf-lib')
 const { readPdfPages, detectChapters: aiDetectChapters } = require('./aiService')
 
 const VISION_BATCH = Number(process.env.TEXTBOOK_VISION_BATCH) || 3   // pages per AI call
@@ -65,7 +66,7 @@ async function analysePdf(buffer) {
 
 /* ── 2. cut a few pages out of the PDF as a small PDF (base64) ───── */
 async function sliceBase64(srcDoc, pageNumbers) {
-  const out = await PDFDocument.create()
+  const out = await pdfLib().PDFDocument.create()
   const copied = await out.copyPages(srcDoc, pageNumbers.map(n => n - 1))
   copied.forEach(p => out.addPage(p))
   const bytes = await out.save()
@@ -129,7 +130,7 @@ async function doRead(file) {
     const todo = []
     for (let p = 1; p <= file.page_count; p++) if (!have.has(p)) todo.push(p)
     if (todo.length) {
-      const src = await PDFDocument.load(fs.readFileSync(file.pdf_path), { ignoreEncryption: true })
+      const src = await pdfLib().PDFDocument.load(fs.readFileSync(file.pdf_path), { ignoreEncryption: true })
       for (let i = 0; i < todo.length; i += VISION_BATCH) {
         const batch = todo.slice(i, i + VISION_BATCH)
         let result = null, lastErr = null
