@@ -7,7 +7,7 @@
 const router = require('express').Router()
 const multer = require('multer')
 const { protect } = require('../middleware/auth')
-const { requireRoles, EXAM_STAFF } = require('../middleware/roles')
+const { requireRoles, requireFeature, EXAM_STAFF } = require('../middleware/roles')
 const {
   extractTopics,
   createPaper, listPapers, getPaperQuestions, approvePaper, updateQuestion, deleteQuestion,
@@ -30,6 +30,7 @@ const acceptPages = (req, res, next) => pageUpload(req, res, (err) => {
 
 router.use(protect)
 router.use(requireRoles(...EXAM_STAFF))     // accountant / receptionist / transport manager cannot use the AI exam tools
+router.use(requireFeature('ai_exam_system')) // only schools whose plan includes the AI exam system (also stops direct calls that skip the hidden buttons)
 
 router.post('/extract-topics',           upload.single('pdf'), extractTopics)
 

@@ -35,27 +35,38 @@ async function getExams(req, res, next) {
       ORDER  BY e.start_date DESC
     `, [req.user.school_id, (await schoolActiveYear(req.user.school_id))?.id || null])
     const [[school]] = await pool.execute('SELECT name FROM schools WHERE id=?', [req.user.school_id])
+    const brand = await pool.execute('SELECT logo_url, brand_color, principal_name FROM school_poster_settings WHERE school_id=?', [req.user.school_id])
+      .then(([[b]]) => b || null).catch(() => null)
     const today = istToday()
-    res.json(exams.map(e => ({ ...e, status: examStatus(e, today), school_name: school?.name || null })))
+    res.json(exams.map(e => ({ ...e, status: examStatus(e, today), school_name: school?.name || null,
+      school_logo: brand?.logo_url || null, school_brand_color: brand?.brand_color || null, principal_name: brand?.principal_name || null })))
   } catch (err) { next(err) }
+}
+
+// name / class / type / dates → clean values, or { error }
+function cleanExam(b) {
+  const nm = String(b.name || '').trim()
+  if (!nm) return { error: 'name is required' }
+  if (nm.length > 150) return { error: 'Exam name is too long (150 characters at most)' }
+  const D = /^\d{4}-\d{2}-\d{2}$/
+  const start = b.start_date || null, end = b.end_date || null
+  if ((start && !D.test(start)) || (end && !D.test(end))) return { error: 'Dates must look like 2026-12-31' }
+  if (start && end && end < start) return { error: 'End date cannot be before the start date' }
+  const yr = /^\d{4}-\d{2}$/.test(b.academic_year || '') ? b.academic_year : academicYearLabel(start || istToday())
+  return { v: { name: nm, class_name: b.class_name || null, exam_type: String(b.exam_type || 'Unit Test').slice(0, 50), start_date: start, end_date: end, academic_year: yr } }
 }
 
 // POST /api/exams
 async function createExam(req, res, next) {
   try {
-    const { name, class_name, exam_type, start_date, end_date, academic_year } = req.body
-    const nm = String(name || '').trim()
-    if (!nm) return res.status(400).json({ message: 'name is required' })
-    if (nm.length > 150) return res.status(400).json({ message: 'Exam name is too long (150 characters at most)' })
-    const D = /^\d{4}-\d{2}-\d{2}$/
-    if ((start_date && !D.test(start_date)) || (end_date && !D.test(end_date))) return res.status(400).json({ message: 'Dates must look like 2026-12-31' })
-    if (start_date && end_date && end_date < start_date) return res.status(400).json({ message: 'End date cannot be before the start date' })
-    const yearLabel = /^\d{4}-\d{2}$/.test(academic_year || '') ? academic_year : academicYearLabel(start_date || istToday())
+    const c = cleanExam(req.body)
+    if (c.error) return res.status(400).json({ message: c.error })
+    const v = c.v
 
     const [result] = await pool.execute(
       `INSERT INTO exams (school_id, name, class_name, exam_type, start_date, end_date, academic_year, academic_year_id)
        VALUES (?,?,?,?,?,?,?,?)`,
-      [req.user.school_id, nm, class_name||null, exam_type||'Unit Test', start_date||null, end_date||null, yearLabel, (await schoolActiveYear(req.user.school_id))?.id || null]
+      [req.user.school_id, v.name, v.class_name, v.exam_type, v.start_date, v.end_date, v.academic_year, (await schoolActiveYear(req.user.school_id))?.id || null]
     )
     const [rows] = await pool.execute('SELECT * FROM exams WHERE id=?', [result.insertId])
     res.status(201).json(rows[0])
@@ -73,23 +84,129 @@ async function getSubjects(req, res, next) {
   } catch (err) { next(err) }
 }
 
+// name / code / class / max marks → clean values, or { error }
+function cleanSubject(b) {
+  const nm = String(b.name || '').trim()
+  if (!nm) return { error: 'name is required' }
+  if (nm.length > 100) return { error: 'Subject name is too long (100 characters at most)' }
+  const mx = b.max_marks === undefined || b.max_marks === '' || b.max_marks === null ? 100 : Number(b.max_marks)
+  if (!Number.isInteger(mx) || mx < 1 || mx > 1000) return { error: 'Max marks must be a whole number from 1 to 1000' }
+  return { v: { name: nm, code: String(b.code || '').trim().slice(0, 20) || null, class_name: b.class_name || null, max_marks: mx } }
+}
+
 // POST /api/exams/subjects
 async function createSubject(req, res, next) {
   try {
-    const { name, code, class_name, max_marks } = req.body
-    const nm = String(name || '').trim()
-    if (!nm) return res.status(400).json({ message: 'name is required' })
-    if (nm.length > 100) return res.status(400).json({ message: 'Subject name is too long (100 characters at most)' })
-    const mx = max_marks === undefined || max_marks === '' || max_marks === null ? 100 : Number(max_marks)
-    if (!Number.isInteger(mx) || mx < 1 || mx > 1000) return res.status(400).json({ message: 'Max marks must be a whole number from 1 to 1000' })
-    const [dup] = await pool.execute('SELECT id FROM subjects WHERE school_id=? AND LOWER(name)=LOWER(?) AND class_name <=> ?', [req.user.school_id, nm, class_name || null])
+    const c = cleanSubject(req.body)
+    if (c.error) return res.status(400).json({ message: c.error })
+    const v = c.v
+    const [dup] = await pool.execute('SELECT id FROM subjects WHERE school_id=? AND LOWER(name)=LOWER(?) AND class_name <=> ?', [req.user.school_id, v.name, v.class_name])
     if (dup.length) return res.status(409).json({ message: 'This subject already exists for that class' })
     const [result] = await pool.execute(
       `INSERT INTO subjects (school_id, name, code, class_name, max_marks) VALUES (?,?,?,?,?)`,
-      [req.user.school_id, nm, String(code || '').trim().slice(0, 20) || null, class_name||null, mx]
+      [req.user.school_id, v.name, v.code, v.class_name, v.max_marks]
     )
     const [rows] = await pool.execute('SELECT * FROM subjects WHERE id=?', [result.insertId])
     res.status(201).json(rows[0])
+  } catch (err) { next(err) }
+}
+
+// PUT /api/exams/subjects/:id
+async function updateSubject(req, res, next) {
+  try {
+    const schoolId = req.user.school_id
+    const [[sub]] = await pool.execute('SELECT id, class_name, max_marks FROM subjects WHERE id=? AND school_id=?', [req.params.id, schoolId])
+    if (!sub) return res.status(404).json({ message: 'Subject not found' })
+    const c = cleanSubject(req.body)
+    if (c.error) return res.status(400).json({ message: c.error })
+    const v = c.v
+    const [dup] = await pool.execute('SELECT id FROM subjects WHERE school_id=? AND LOWER(name)=LOWER(?) AND class_name <=> ? AND id<>?', [schoolId, v.name, v.class_name, sub.id])
+    if (dup.length) return res.status(409).json({ message: 'This subject already exists for that class' })
+    // once marks exist, the maximum and the class are fixed (every saved mark was graded against them); renaming is always fine
+    const [[used]] = await pool.execute('SELECT COUNT(*) n FROM exam_marks WHERE subject_id=? AND school_id=?', [sub.id, schoolId])
+    if (used.n && (v.max_marks !== Number(sub.max_marks) || (v.class_name || null) !== (sub.class_name || null)))
+      return res.status(409).json({ message: 'Marks are already entered for this subject, so its class and maximum marks cannot be changed. You can still rename it.' })
+    await pool.execute('UPDATE subjects SET name=?, code=?, class_name=?, max_marks=? WHERE id=? AND school_id=?', [v.name, v.code, v.class_name, v.max_marks, sub.id, schoolId])
+    res.json({ message: 'Subject updated' })
+  } catch (err) { next(err) }
+}
+
+// DELETE /api/exams/subjects/:id   (principal / admin / chairman)
+async function deleteSubject(req, res, next) {
+  try {
+    if (!isManager(req.user.role)) return res.status(403).json({ message: 'Only the principal, admin or chairman can delete a subject.' })
+    const schoolId = req.user.school_id
+    const [[sub]] = await pool.execute('SELECT id FROM subjects WHERE id=? AND school_id=?', [req.params.id, schoolId])
+    if (!sub) return res.status(404).json({ message: 'Subject not found' })
+    const [[u]] = await pool.execute(
+      `SELECT (SELECT COUNT(*) FROM exam_marks WHERE subject_id=? AND school_id=?) AS m,
+              (SELECT COUNT(*) FROM question_papers WHERE subject_id=? AND school_id=?) AS p,
+              (SELECT COUNT(*) FROM answer_sheets WHERE subject_id=? AND school_id=?) AS a`,
+      [sub.id, schoolId, sub.id, schoolId, sub.id, schoolId])
+    if (u.m || u.p || u.a) return res.status(409).json({ message: 'This subject already has marks, question papers or answer sheets, so it cannot be deleted.' })
+    await pool.execute('DELETE FROM subjects WHERE id=? AND school_id=?', [sub.id, schoolId])
+    res.json({ message: 'Subject deleted' })
+  } catch (err) { next(err) }
+}
+
+// PUT /api/exams/:id
+async function updateExam(req, res, next) {
+  try {
+    const schoolId = req.user.school_id
+    const [[ex]] = await pool.execute('SELECT id, class_name FROM exams WHERE id=? AND school_id=?', [req.params.id, schoolId])
+    if (!ex) return res.status(404).json({ message: 'Exam not found' })
+    const c = cleanExam(req.body)
+    if (c.error) return res.status(400).json({ message: c.error })
+    const v = c.v
+    if ((v.class_name || null) !== (ex.class_name || null)) {
+      const [[m]] = await pool.execute('SELECT COUNT(*) n FROM exam_marks WHERE exam_id=? AND school_id=?', [ex.id, schoolId])
+      if (m.n) return res.status(409).json({ message: 'Marks are already entered for this exam, so its class cannot be changed.' })
+    }
+    await pool.execute('UPDATE exams SET name=?, class_name=?, exam_type=?, start_date=?, end_date=?, academic_year=? WHERE id=? AND school_id=?',
+      [v.name, v.class_name, v.exam_type, v.start_date, v.end_date, v.academic_year, ex.id, schoolId])
+    res.json({ message: 'Exam updated' })
+  } catch (err) { next(err) }
+}
+
+// DELETE /api/exams/:id   (principal / admin / chairman) — only while no marks or report cards exist
+async function deleteExam(req, res, next) {
+  try {
+    if (!isManager(req.user.role)) return res.status(403).json({ message: 'Only the principal, admin or chairman can delete an exam.' })
+    const schoolId = req.user.school_id, id = req.params.id
+    const [[ex]] = await pool.execute('SELECT id FROM exams WHERE id=? AND school_id=?', [id, schoolId])
+    if (!ex) return res.status(404).json({ message: 'Exam not found' })
+    const [[u]] = await pool.execute(
+      `SELECT (SELECT COUNT(*) FROM exam_marks WHERE exam_id=? AND school_id=?) AS m,
+              (SELECT COUNT(*) FROM report_cards WHERE exam_id=? AND school_id=?) AS r`, [id, schoolId, id, schoolId])
+    if (u.m || u.r) return res.status(409).json({ message: 'This exam already has marks or report cards, so it cannot be deleted.' })
+    // the exam duty tables are created on first use, so they may not exist yet
+    const quiet = (p) => p.catch((e) => { if (e.code !== 'ER_NO_SUCH_TABLE') throw e })
+    await quiet(pool.query('DELETE d FROM exam_duties d JOIN exam_sessions x ON x.id=d.session_id WHERE x.exam_id=? AND x.school_id=?', [id, schoolId]))
+    await quiet(pool.query('DELETE FROM exam_sessions WHERE exam_id=? AND school_id=?', [id, schoolId]))
+    await pool.query('DELETE eq FROM exam_questions eq JOIN question_papers qp ON qp.id=eq.paper_id WHERE qp.exam_id=? AND qp.school_id=?', [id, schoolId])
+    await pool.query('DELETE FROM question_papers WHERE exam_id=? AND school_id=?', [id, schoolId])
+    await pool.query('DELETE FROM answer_sheets WHERE exam_id=? AND school_id=?', [id, schoolId])
+    await pool.query('DELETE FROM report_card_insights WHERE exam_id=? AND school_id=?', [id, schoolId])
+    await pool.query('DELETE FROM exams WHERE id=? AND school_id=?', [id, schoolId])
+    res.json({ message: 'Exam deleted' })
+  } catch (err) { next(err) }
+}
+
+// GET /api/exams/classes — the class names this school really uses (classes, students, subjects)
+async function getClasses(req, res, next) {
+  try {
+    const sid = req.user.school_id
+    const [rows] = await pool.query(
+      `SELECT name FROM (
+         SELECT name FROM classes WHERE school_id=? AND name IS NOT NULL AND name<>''
+         UNION SELECT class AS name FROM students WHERE school_id=? AND class IS NOT NULL AND class<>'' AND (archived IS NULL OR archived=0)
+         UNION SELECT class_name AS name FROM subjects WHERE school_id=? AND class_name IS NOT NULL AND class_name<>''
+       ) c`, [sid, sid, sid])
+    const PRE = ['Pre-KG', 'Pre-LKG', 'Nursery', 'LKG', 'UKG']
+    const key = (n) => { const i = PRE.indexOf(n); if (i >= 0) return [0, i]; const m = /(\d+)/.exec(n); return m ? [1, Number(m[1])] : [2, 0] }
+    const names = [...new Set(rows.map(r => String(r.name).trim()).filter(Boolean))]
+      .sort((a, b) => { const x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1] || a.localeCompare(b) })
+    res.json(names)
   } catch (err) { next(err) }
 }
 
@@ -194,7 +311,7 @@ async function generateReportCards(req, res, next) {
     const examId   = req.params.id
     const schoolId = req.user.school_id
 
-    const [[examRow]] = await pool.execute('SELECT name, marks_status FROM exams WHERE id=? AND school_id=?', [examId, schoolId])
+    const [[examRow]] = await pool.execute(`SELECT name, marks_status, academic_year_id, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_ymd FROM exams WHERE id=? AND school_id=?`, [examId, schoolId])
     if (!examRow) return res.status(404).json({ message: 'Exam not found' })
     if ((examRow.marks_status || 'open') !== 'verified')
       return res.status(409).json({ message: 'Report cards can only be generated after the marks are verified. Submit the marks, then the principal verifies them.' })
@@ -206,8 +323,12 @@ async function generateReportCards(req, res, next) {
 
     // Get all students who appeared
     const [students] = await pool.execute(`
-      SELECT DISTINCT student_id FROM exam_marks WHERE exam_id=? AND school_id=?
+      SELECT student_id, COUNT(*) AS n FROM exam_marks WHERE exam_id=? AND school_id=? GROUP BY student_id
     `, [examId, schoolId])
+    const mostSubjects = Math.max(0, ...students.map(r => Number(r.n)))
+    const incomplete = students.filter(r => Number(r.n) < mostSubjects).length
+    const attUntil = examRow.end_ymd || istToday()          // attendance up to the end of the exam, in the exam's academic year
+    const yearId = examRow.academic_year_id ?? null
 
     let generated = 0
     for (const { student_id } of students) {
@@ -225,16 +346,18 @@ async function generateReportCards(req, res, next) {
       const [[att]] = await pool.execute(`
         SELECT COUNT(*) AS total,
                SUM(CASE WHEN status='Present' THEN 1 ELSE 0 END) AS present
-        FROM class_attendance WHERE student_id=? AND school_id=?
-      `, [student_id, schoolId])
+        FROM class_attendance WHERE student_id=? AND school_id=? AND date <= ?
+          AND (? IS NULL OR academic_year_id = ? OR academic_year_id IS NULL)
+      `, [student_id, schoolId, attUntil, yearId, yearId])
       const attPct = att.total > 0 ? (att.present / att.total) * 100 : 0
 
       await pool.execute(`
-        INSERT INTO report_cards (school_id, student_id, exam_id, total_marks, max_total, percentage, grade, attendance_pct)
-        VALUES (?,?,?,?,?,?,?,?)
+        INSERT INTO report_cards (school_id, student_id, exam_id, total_marks, max_total, percentage, grade, attendance_pct, academic_year_id)
+        VALUES (?,?,?,?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE total_marks=VALUES(total_marks), max_total=VALUES(max_total),
-          percentage=VALUES(percentage), grade=VALUES(grade), attendance_pct=VALUES(attendance_pct)
-      `, [schoolId, student_id, examId, total, maxTotal, pct.toFixed(2), grade, attPct.toFixed(2)])
+          percentage=VALUES(percentage), grade=VALUES(grade), attendance_pct=VALUES(attendance_pct),
+          academic_year_id=COALESCE(VALUES(academic_year_id), academic_year_id)
+      `, [schoolId, student_id, examId, total, maxTotal, pct.toFixed(2), grade, attPct.toFixed(2), yearId])
       generated++
 
       // Notify the parent that this student's report card is ready
@@ -271,7 +394,10 @@ async function generateReportCards(req, res, next) {
       await pool.execute('UPDATE report_cards SET rank_in_class=? WHERE id=?', [rank, card.id])
     }
 
-    res.json({ message: `Generated ${generated} report cards`, count: generated })
+    res.json({
+      message: `Generated ${generated} report cards` + (incomplete ? ` — ${incomplete} student(s) have marks for fewer subjects than the others, please check their marks.` : ''),
+      count: generated, incomplete,
+    })
   } catch (err) { next(err) }
 }
 
@@ -316,4 +442,4 @@ function calcGrade(marks, maxMarks = 100) {
   return 'F'
 }
 
-module.exports = { submitMarks, verifyMarks, reopenMarks, getExams, createExam, getSubjects, createSubject, enterMarks, getMarks, generateReportCards, getStudentReportCard }
+module.exports = { submitMarks, verifyMarks, reopenMarks, getExams, createExam, updateExam, deleteExam, getClasses, getSubjects, createSubject, updateSubject, deleteSubject, enterMarks, getMarks, generateReportCards, getStudentReportCard }

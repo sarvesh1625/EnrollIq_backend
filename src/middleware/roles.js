@@ -11,4 +11,15 @@ function requireRoles(...roles) {
     res.status(403).json({ message: 'You do not have access to this.' })
   }
 }
-module.exports = { requireRoles, EXAM_STAFF }
+// the school's plan (or a super-admin override) must include the feature — same rule the app uses to show or hide the menu
+function requireFeature(key) {
+  return async (req, res, next) => {
+    try {
+      const { resolveFeatures } = require('../controllers/featuresController')
+      const { features } = await resolveFeatures(req.user.school_id)
+      if (features[key]) return next()
+      res.status(403).json({ message: "This feature is not included in your school's plan." })
+    } catch (e) { next(e) }
+  }
+}
+module.exports = { requireRoles, requireFeature, EXAM_STAFF }
