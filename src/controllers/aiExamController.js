@@ -26,6 +26,7 @@ function safeParseOptions(v) {
 }
 const { generateQuestionPaper, gradeAnswerSheet, generateInsights } = require('../services/aiService')
 const { extractTextFromPdf } = require('../services/pdfService')
+const { chapterText } = require('../services/textbookService')
 
 function calcGrade(marks, maxMarks = 100) {
   const pct = (marks / maxMarks) * 100
@@ -63,11 +64,14 @@ async function extractTopics(req, res, next) {
 // POST /api/ai-exams/papers
 async function createPaper(req, res, next) {
   try {
-    const { exam_id, subject_id, class_name, topics, difficulty, total_marks, question_mix } = req.body
+    const { exam_id, subject_id, class_name, difficulty, total_marks, question_mix } = req.body
+    let topics = req.body.topics
     const schoolId = req.user.school_id
 
-    if (!exam_id || !subject_id || !topics) {
-      return res.status(400).json({ message: 'exam_id, subject_id and topics are required' })
+    // chapters picked from the school's textbook library (optional); "topics" then only narrows the focus
+    const chapterIds = Array.isArray(req.body.chapter_ids) ? [...new Set(req.body.chapter_ids.map(Number).filter(n => n > 0))].slice(0, 50) : []
+    if (!exam_id || !subject_id || (!topics && !chapterIds.length)) {
+      return res.status(400).json({ message: 'exam_id, subject_id and either topics or chapters are required' })
     }
 
     const [[subject]] = await pool.execute('SELECT name FROM subjects WHERE id=? AND school_id=?', [subject_id, schoolId])
@@ -75,8 +79,16 @@ async function createPaper(req, res, next) {
     const [[exam]] = await pool.execute('SELECT id FROM exams WHERE id=? AND school_id=?', [exam_id, schoolId])
     if (!exam) return res.status(404).json({ message: 'Exam not found' })
 
+    let source = null
+    if (chapterIds.length) {
+      source = await chapterText(schoolId, chapterIds)
+      if (!source.text.trim()) return res.status(422).json({ message: 'The chosen chapters have no readable text yet. Check the book has finished reading.' })
+      topics = (source.names.join('; ') + (topics ? ' | Focus: ' + topics : '')).slice(0, 2000)
+    }
+
     const questions = await generateQuestionPaper({
-      subject: subject.name, class_name, topics, difficulty, total_marks, question_mix,
+      subject: subject.name, class_name, topics: req.body.topics, difficulty, total_marks, question_mix,
+      source_text: source ? source.text : undefined,
     })
     if (!Array.isArray(questions) || !questions.length) throw new Error('AI did not return a valid question list')
 
@@ -106,6 +118,7 @@ async function createPaper(req, res, next) {
     const [savedQuestions] = await pool.execute('SELECT * FROM exam_questions WHERE paper_id=? ORDER BY question_number', [paperId])
     res.status(201).json({ paper_id: paperId, questions: savedQuestions.map(q => ({ ...q, options: safeParseOptions(q.options) })) })
   } catch (err) {
+    if (err.status === 404) return res.status(404).json({ message: err.message })
     if (err.message?.includes('did not return a valid question list') || err instanceof SyntaxError) {
       return res.status(502).json({ message: 'AI could not generate a valid question paper. Try again or adjust the topics.' })
     }

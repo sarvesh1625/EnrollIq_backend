@@ -91,6 +91,7 @@ app.use('/api/push', require('./routes/push'))
 app.use('/api/exam-duties', require('./routes/examDuties'))
 app.use('/api/audit', require('./routes/audit'))
 app.use('/api/bot', require('./routes/bot'))
+app.use('/api/textbooks', require('./routes/textbooks'))
 
 // ── Error Handlers (must be LAST) ─────────────────────────────────────────────
 app.use(require('./middleware/errorHandler').notFound)
@@ -103,5 +104,6 @@ app.listen(PORT, () => {
   console.log(`🌐  Frontend origin  → ${process.env.CLIENT_URL || 'http://localhost:5173'}\n`)
   require('./services/feeReminders').startFeeReminderScheduler()
   require('./controllers/examDutiesController').startDutyReminders()   // runs only if DUTY_REMINDERS=on
-  require('./services/transportEta').startEtaAlerts()                  // runs only if ETA_ALERTS=on
+  require('./services/transportEta').startEtaAlerts()       
+  require('./services/textbookService').startWorker()           // runs only if ETA_ALERTS=on
 })

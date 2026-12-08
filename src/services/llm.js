@@ -52,7 +52,7 @@ async function recordUsage(meta, provider, model, usage) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-async function chat({ messages, tools, tool_choice, json, temperature, max_tokens, model, meta = {} }) {
+async function chat({ messages, tools, tool_choice, json, temperature, max_tokens, model, timeout_ms, meta = {} }) {
   const name = providerName(); const prov = P[name]
   const key = prov.key()
   if (!key) throw Object.assign(new Error(`AI is not configured (${name === 'groq' ? 'GROQ_API_KEY' : 'OPENAI_API_KEY'} missing)`), { code: 'AI_NOT_CONFIGURED' })
@@ -65,7 +65,7 @@ async function chat({ messages, tools, tool_choice, json, temperature, max_token
 
   let lastErr
   for (let attempt = 0; attempt < 3; attempt++) {
-    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 60000)
+    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), timeout_ms || 60000)   // timeout_ms: long jobs (reading book pages) ask for more
     try {
       const resp = await fetch(prov.url(), { method: 'POST', signal: ac.signal,
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
