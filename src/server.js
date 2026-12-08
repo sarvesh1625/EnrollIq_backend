@@ -104,6 +104,6 @@ app.listen(PORT, () => {
   console.log(`🌐  Frontend origin  → ${process.env.CLIENT_URL || 'http://localhost:5173'}\n`)
   require('./services/feeReminders').startFeeReminderScheduler()
   require('./controllers/examDutiesController').startDutyReminders()   // runs only if DUTY_REMINDERS=on
-  require('./services/transportEta').startEtaAlerts()       
-  require('./services/textbookService').startWorker()           // runs only if ETA_ALERTS=on
+  require('./services/transportEta').startEtaAlerts()          // runs only if ETA_ALERTS=on
+  require('./services/textbookService').startWorker()          // reads uploaded textbooks in the background
 })
