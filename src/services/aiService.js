@@ -59,7 +59,11 @@ Generate a well-structured question paper. Respond with ONLY valid JSON in exact
   ]
 }
 
-Make sure the marks across all questions sum to approximately ${total_marks}. Keep language age-appropriate for ${class_name}.`
+Rules:
+- The marks of all questions must add up to EXACTLY ${total_marks}.
+- Put the answer choices only in "options". Never repeat the choices inside "question_text", and do not add "A)" style labels inside question_text.
+- Every question must be answerable from words alone. Do not ask the student to look at a picture, photo or drawing unless the picture is described in the reference text.
+- Keep language age-appropriate for ${class_name}.`
 
   const completion = await getGroq().chat.completions.create({
     model: TEXT_MODEL,

@@ -39,6 +39,24 @@ function calcGrade(marks, maxMarks = 100) {
   return 'F'
 }
 
+/* The AI only gets close to the total marks asked for (103, 84 ...). Scale the question marks so they add up to exactly `total`. */
+function fitMarks(marks, total) {
+  const m = marks.map(x => (Number(x) > 0 ? Math.round(Number(x)) || 1 : 1))
+  const sum = m.reduce((a, b) => a + b, 0)
+  total = Math.round(Number(total))
+  if (!(total > 0) || sum === total || total < m.length) return m
+  const raw = m.map(x => (x * total) / sum)
+  const out = raw.map(x => Math.max(1, Math.floor(x)))
+  let diff = total - out.reduce((a, b) => a + b, 0)
+  const byFraction = raw.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0]).map(p => p[1])
+  const byValue = out.map((x, i) => [x, i]).sort((a, b) => b[0] - a[0]).map(p => p[1])
+  for (let k = 0; diff !== 0 && k < 5000; k++) {
+    if (diff > 0) { out[byFraction[k % byFraction.length]]++; diff-- }
+    else { const i = byValue[k % byValue.length]; if (out[i] > 1) { out[i]--; diff++ } }
+  }
+  return out
+}
+
 /* ── LESSON PDF -> TOPICS EXTRACTION ─────────────────────────────── */
 
 // POST /api/ai-exams/extract-topics  (multipart/form-data: pdf)
@@ -102,11 +120,12 @@ async function createPaper(req, res, next) {
     // all questions in ONE statement: either the whole paper is saved or none of it
     try {
       const asText = (v) => (v == null ? null : typeof v === 'string' ? v : JSON.stringify(v))
+      const fitted = fitMarks(questions.map(q => q.marks), total_marks || 100)
       const rows = questions.map((q, i) => [
         paperId, Number(q.question_number) || i + 1, String(q.question_text || '').slice(0, 5000),
         String(q.question_type || 'Short Answer').slice(0, 20),
         q.options ? JSON.stringify(q.options) : null, asText(q.correct_answer),
-        Number(q.marks) > 0 ? Math.round(Number(q.marks)) : 1,
+        fitted[i],
       ])
       await pool.query(
         'INSERT INTO exam_questions (paper_id, question_number, question_text, question_type, options, correct_answer, marks) VALUES ?', [rows])
@@ -188,7 +207,10 @@ async function deleteQuestion(req, res, next) {
 // PUT /api/ai-exams/papers/:id/approve
 async function approvePaper(req, res, next) {
   try {
-    await pool.execute(`UPDATE question_papers SET status='Approved' WHERE id=? AND school_id=?`, [req.params.id, req.user.school_id])
+    const [r] = await pool.execute(`UPDATE question_papers SET status='Approved' WHERE id=? AND school_id=?`, [req.params.id, req.user.school_id])
+    if (!r.affectedRows) return res.status(404).json({ message: 'Paper not found' })
+    // the paper's total is whatever its questions add up to, so answer sheets are graded out of the same number
+    await pool.execute(`UPDATE question_papers SET total_marks=(SELECT COALESCE(SUM(marks),0) FROM exam_questions WHERE paper_id=?) WHERE id=? AND school_id=?`, [req.params.id, req.params.id, req.user.school_id])
     res.json({ message: 'Paper approved' })
   } catch (err) { next(err) }
 }
