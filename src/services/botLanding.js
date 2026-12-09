@@ -63,12 +63,22 @@ const submitEnquiry = {
     if (!grade) return { ok: false, error: 'missing_grade', message: 'Ask which grade the child is joining.' }
     if (!within(leadHits, ctx.ip || 'x', 4, 3600e3)) return { ok: false, error: 'too_many', message: 'Too many enquiries from this device. Ask the visitor to call the school or use the Enquire Now button.' }
 
-    const [dup] = await pool.query(`SELECT id FROM leads WHERE school_id=? AND phone=? AND created_at>DATE_SUB(NOW(), INTERVAL 30 DAY) LIMIT 1`, [ctx.schoolId, phone])
-    if (dup.length) return { ok: true, duplicate: true, message: 'The school already has this number from a recent enquiry; the team will contact them. Reassure the visitor.', __flags: { lead_created: true, duplicate: true } }
+    // Same phone in the last 30 days. Only the SAME child (same grade) counts as a duplicate; a different grade is another child
+    // (a sibling or a second enquiry from the same parent) and gets its own lead.
+    const gradeKey = (g) => String(g || '').toLowerCase().replace(/class|grade|std|standard/g, '').replace(/(\d+)(st|nd|rd|th)/g, '$1').replace(/[^a-z0-9]/g, '')
+    const [prior] = await pool.query(`SELECT id, child_grade, assigned_to FROM leads WHERE school_id=? AND phone=? AND created_at>DATE_SUB(NOW(), INTERVAL 30 DAY) ORDER BY id DESC`, [ctx.schoolId, phone])
+    const same = prior.find((d) => gradeKey(d.child_grade) === gradeKey(grade))
+    if (same) {
+      // do not lose what the visitor just said: add it to the existing lead and tell the counsellor
+      const extra = [`[Chatbot ${new Date().toISOString().slice(0, 10)}] ${name} asked again.`, a.preferred_visit && `Preferred visit: ${String(a.preferred_visit).slice(0, 80)}.`, a.message && `Asked: ${String(a.message).slice(0, 200)}`].filter(Boolean).join(' ')
+      try { await pool.query(`UPDATE leads SET notes = LEFT(CONCAT(COALESCE(notes,''), ' | ', ?), 900) WHERE id=? AND school_id=?`, [extra, same.id, ctx.schoolId]) } catch (e) { console.error('[landing bot] note on existing lead failed:', e.message) }
+      if (same.assigned_to) { try { await require('./push').pushToUsers('staff', [same.assigned_to], { title: 'Enquirer contacted again', body: `${name} (${phone})${a.preferred_visit ? ' wants a visit: ' + String(a.preferred_visit).slice(0, 60) : ' messaged the website chatbot again'}.`, data: { type: 'lead', id: same.id } }) } catch { /* push is optional */ } }
+      return { ok: true, duplicate: true, saved: true, message: 'This enquiry for the same grade already exists. The new details (and any preferred visit time) were added to it and the admissions counsellor has been told. Confirm that to the visitor; do not say a new enquiry was created.', __flags: { lead_created: true, duplicate: true, lead_id: same.id } }
+    }
 
     const asked = (ctx.history || []).filter((m) => m.role === 'user').slice(-3).map((m) => String(m.content).slice(0, 120))
     if (ctx.question) asked.push(String(ctx.question).slice(0, 120))
-    const notes = ['Via website chatbot.', a.preferred_visit && `Preferred visit: ${String(a.preferred_visit).slice(0, 80)}.`, a.message && `Asked: ${String(a.message).slice(0, 200)}`, asked.length && `Visitor's recent messages: ${asked.join(' / ')}`].filter(Boolean).join(' ').slice(0, 900)
+    const notes = ['Via website chatbot.', prior.length && `Same phone as earlier lead #${prior[0].id} (${prior[0].child_grade || 'grade not noted'}) — possibly a sibling.`, a.preferred_visit && `Preferred visit: ${String(a.preferred_visit).slice(0, 80)}.`, a.message && `Asked: ${String(a.message).slice(0, 200)}`, asked.length && `Visitor's recent messages: ${asked.join(' / ')}`].filter(Boolean).join(' ').slice(0, 900)
     let score = 60 + (['Pre-KG', 'LKG', 'UKG', 'Grade 1', 'Grade 9', 'Grade 10'].some((g) => grade.toLowerCase().includes(g.toLowerCase())) ? 12 : 0) + (a.area ? 5 : 0) + (a.preferred_visit ? 10 : 0)
     score = Math.min(score, 100); const label = score >= 75 ? 'Hot' : score >= 55 ? 'Warm' : 'Cold'
     const ay = await schoolActiveYear(ctx.schoolId).catch(() => null)
