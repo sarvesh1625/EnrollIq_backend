@@ -20,8 +20,9 @@ function groq() {   // name kept so the calls below stay unchanged
 const TEXT_MODEL   = process.env.GROQ_TEXT_MODEL   || 'openai/gpt-oss-120b'
 const VISION_MODEL = process.env.GROQ_VISION_MODEL || 'qwen/qwen3.6-27b'
 
-const PAGES_PER_CALL = 3
-const CONCURRENCY    = 3
+const PAGES_PER_CALL = 2   // smaller batches finish sooner, and more of them run at the same time
+const CONCURRENCY    = 4
+const ONE_STEP_MAX   = 4   // up to this many pages: read and grade in ONE call (no separate transcript step)
 
 const stripThink = (t) => String(t || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
 function extractJSON(text) {
@@ -75,14 +76,46 @@ async function gradeAnswerSheetPages({ pages, questions, maxMarks }) {
     return { ...r, pages: 1 }
   }
 
+  const questionList = questions
+    .map(q => `Q${q.question_number} (${q.marks} marks): ${q.question_text}${q.correct_answer ? `\n   Expected answer: ${q.correct_answer}` : ''}`)
+    .join('\n\n')
+  const shape = `{
+  "total_marks_awarded": 0,
+  "max_marks": ${maxMarks},
+  "overall_feedback": "2-3 sentence summary of performance",
+  "questions": [
+    { "question_number": 1, "extracted_answer": "the student's answer in at most 15 words", "marks_awarded": 4, "max_marks": 5, "reasoning": "why, in at most 12 words" }
+  ]
+}`
+
+  // a short sheet: look at all the pages and grade in one go (half the waiting of reading first and grading second)
+  if (pages.length <= ONE_STEP_MAX) {
+    const prompt = `You are grading ONE student's handwritten answer sheet. The ${pages.length} images are its pages, in order.
+
+Rules:
+- An answer may continue across pages, and answers may be out of order. Match each answer to its question by the number the student wrote; if none, by content.
+- Ignore rough work and crossed-out text. If a question has no answer, give 0 marks and "Not attempted".
+- Award partial credit fairly for correctness and completeness, not exact wording. Never award more than the question's marks.
+
+QUESTION PAPER:
+${questionList}
+
+Respond with ONLY valid JSON in exactly this shape:
+${shape}`
+    const content = [{ type: 'text', text: prompt }, ...pages.map(p => ({ type: 'image_url', image_url: { url: `data:${p.mediaType};base64,${p.base64}` } }))]
+    const c = await groq().chat.completions.create({
+      model: VISION_MODEL, messages: [{ role: 'user', content }],
+      response_format: { type: 'json_object' }, temperature: 0.3, max_tokens: 6000,
+    })
+    const result = extractJSON(stripThink(c.choices[0].message.content))
+    if (!Array.isArray(result.questions)) throw new SyntaxError('AI did not return question marks')
+    return { ...result, pages: pages.length }
+  }
+
   const batches = []
   for (let i = 0; i < pages.length; i += PAGES_PER_CALL) batches.push({ pages: pages.slice(i, i + PAGES_PER_CALL), first: i + 1 })
   const parts = await mapLimit(batches, CONCURRENCY, b => transcribeBatch(b.pages, b.first))
   const transcript = parts.join('\n\n')
-
-  const questionList = questions
-    .map(q => `Q${q.question_number} (${q.marks} marks): ${q.question_text}${q.correct_answer ? `\n   Expected answer: ${q.correct_answer}` : ''}`)
-    .join('\n\n')
 
   const prompt = `You are grading a student's handwritten answer sheet that ran to ${pages.length} pages. Below is a transcript of all pages, in order, followed by the question paper.
 
@@ -98,14 +131,7 @@ STUDENT TRANSCRIPT:
 ${transcript}
 
 Respond with ONLY valid JSON in exactly this shape:
-{
-  "total_marks_awarded": 0,
-  "max_marks": ${maxMarks},
-  "overall_feedback": "2-3 sentence summary of performance",
-  "questions": [
-    { "question_number": 1, "extracted_answer": "what the student wrote, short", "marks_awarded": 4, "max_marks": 5, "reasoning": "why this score" }
-  ]
-}`
+${shape}`
 
   const c = await groq().chat.completions.create({
     model: TEXT_MODEL, messages: [{ role: 'user', content: prompt }],
