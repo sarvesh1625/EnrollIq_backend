@@ -34,11 +34,14 @@ async function getExams(req, res, next) {
       GROUP  BY e.id
       ORDER  BY e.start_date DESC
     `, [req.user.school_id, (await schoolActiveYear(req.user.school_id))?.id || null])
-    const [[school]] = await pool.execute('SELECT name FROM schools WHERE id=?', [req.user.school_id])
+    let school = null
+    try { ;[[school]] = await pool.execute('SELECT name, address, area, city, phone, email FROM schools WHERE id=?', [req.user.school_id]) }
+    catch { ;[[school]] = await pool.execute('SELECT name FROM schools WHERE id=?', [req.user.school_id]) }   // older database without the address columns
     const brand = await pool.execute('SELECT logo_url, brand_color, principal_name FROM school_poster_settings WHERE school_id=?', [req.user.school_id])
       .then(([[b]]) => b || null).catch(() => null)
     const today = istToday()
     res.json(exams.map(e => ({ ...e, status: examStatus(e, today), school_name: school?.name || null,
+      school_address: [school?.address, school?.area, school?.city].filter(Boolean).join(', ') || null, school_phone: school?.phone || null, school_email: school?.email || null,
       school_logo: brand?.logo_url || null, school_brand_color: brand?.brand_color || null, principal_name: brand?.principal_name || null })))
   } catch (err) { next(err) }
 }
