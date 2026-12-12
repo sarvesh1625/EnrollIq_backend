@@ -240,16 +240,17 @@ async function enterMarks(req, res, next) {
     for (const m of marks) {
       const sid = Number(m.student_id), sub = Number(m.subject_id)
       if (!S.has(sid) || !U.has(sub)) return res.status(404).json({ message: 'Student or subject not found' })
-      const mx = U.get(sub), v = Number(m.marks)
-      if (m.marks === '' || m.marks === null || !Number.isFinite(v) || v < 0 || v > mx) return res.status(400).json({ message: `Marks must be between 0 and ${mx}` })
-      rows.push([schoolId, examId, sid, sub, v, mx, calcGrade(v, mx), req.user.id])
+      const mx = U.get(sub), absent = m.absent === true, v = absent ? 0 : Number(m.marks)
+      if (!absent && (m.marks === '' || m.marks === null || !Number.isFinite(v) || v < 0 || v > mx)) return res.status(400).json({ message: `Marks must be between 0 and ${mx}` })
+      rows.push([schoolId, examId, sid, sub, v, mx, calcGrade(v, mx), req.user.id, absent ? 'Absent' : null])
     }
 
     // one statement: everything is saved, or nothing is
     await pool.query(`
-      INSERT INTO exam_marks (school_id, exam_id, student_id, subject_id, marks, max_marks, grade, entered_by)
+      INSERT INTO exam_marks (school_id, exam_id, student_id, subject_id, marks, max_marks, grade, entered_by, remarks)
       VALUES ?
-      ON DUPLICATE KEY UPDATE marks=VALUES(marks), max_marks=VALUES(max_marks), grade=VALUES(grade), entered_by=VALUES(entered_by)
+      ON DUPLICATE KEY UPDATE marks=VALUES(marks), max_marks=VALUES(max_marks), grade=VALUES(grade), entered_by=VALUES(entered_by),
+        remarks=IF(VALUES(remarks) IS NOT NULL, VALUES(remarks), IF(remarks='Absent', NULL, remarks))
     `, [rows])
 
     res.json({ message: `Marks saved for ${rows.length} entries` })

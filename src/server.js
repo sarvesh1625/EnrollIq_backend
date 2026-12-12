@@ -76,6 +76,7 @@ app.use('/api/ai-exams', require('./routes/aiExams'))
 app.use('/api/diary', require('./routes/diary'))
 app.use('/api/teacher', require('./routes/teacher'))
 
+app.use('/api/parent', require('./routes/parentHomework'))             // parents hand in homework (each route checks the parent login itself)
 app.use('/api/parent/transport', require('./routes/parentTransport'))   // must stay ABOVE /api/parent
 app.use('/api/parent',     require('./routes/parentApp'))               // NEW parent app (Enroll Connect) — must stay ABOVE the old parent router
 app.use('/api/parent',     parentRouter)
@@ -86,6 +87,7 @@ app.use('/api/group', require('./routes/group'))
 app.use('/api/branding', require('./routes/branding'))
 app.use('/api/payments', require('./routes/payments'))   // online fee payments
 app.use('/api/teacher-plus', require('./routes/teacherPlus'))
+app.use('/api/teacher-plus', require('./routes/teacherPlusV2'))   // teacher app v2: leave, calendar, cover, lesson plans, submissions, report cards
 app.use('/api/timetable', require('./routes/timetable'))
 app.use('/api/push', require('./routes/push'))
 app.use('/api/exam-duties', require('./routes/examDuties'))

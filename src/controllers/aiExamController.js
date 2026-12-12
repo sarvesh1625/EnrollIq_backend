@@ -111,9 +111,9 @@ async function createPaper(req, res, next) {
     if (!Array.isArray(questions) || !questions.length) throw new Error('AI did not return a valid question list')
 
     const [paperResult] = await pool.execute(
-      `INSERT INTO question_papers (school_id, exam_id, subject_id, class_name, topics, difficulty, total_marks, generated_by)
-       VALUES (?,?,?,?,?,?,?,?)`,
-      [schoolId, exam_id, subject_id, class_name || null, topics, difficulty || 'Medium', total_marks || 100, req.user.id]
+      `INSERT INTO question_papers (school_id, exam_id, subject_id, class_name, topics, difficulty, total_marks, duration_minutes, generated_by)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      [schoolId, exam_id, subject_id, class_name || null, topics, difficulty || 'Medium', total_marks || 100, Math.min(600, Math.max(0, Number(req.body.duration_minutes) || 0)) || null, req.user.id]
     )
     const paperId = paperResult.insertId
 

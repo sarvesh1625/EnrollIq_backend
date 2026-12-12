@@ -47,5 +47,6 @@ router.post('/answer-sheets/:id/approve', approveAnswerSheet)
 router.delete('/answer-sheets/:id',      deleteAnswerSheet)
 
 router.get('/insights/:studentId/:examId', getInsights)
+router.get('/class-insights', require('../controllers/teacherPlusClassController').classInsights)
 
 module.exports = router

@@ -280,3 +280,6 @@ exports.notifications = async (req, res) => {
     res.json(items)
   } catch (e) { fail(res, e) }
 }
+
+// shared with teacherPlusClassController (class scoping)
+exports._scope = { myClasses, canSee, classFilter }
