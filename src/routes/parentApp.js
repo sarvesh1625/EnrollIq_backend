@@ -230,9 +230,13 @@ router.get('/children/summary', wrap(async (req, res) => {
       `SELECT tr.route_name, b.bus_number FROM student_transport st
          LEFT JOIN transport_routes tr ON tr.id=st.route_id LEFT JOIN buses b ON b.id=st.bus_id
         WHERE st.student_id=? AND st.status='Active' LIMIT 1`, [k.id])
+    const [[todayAtt]] = await pool.query(`SELECT status FROM class_attendance WHERE school_id=? AND student_id=? AND date=? LIMIT 1`, [k.school_id, k.id, R.todayIST()])
+    const live = bus ? await busState(k) : null
     out.push({
       id: k.id, name: k.name, class: k.class, section: k.section, roll_number: k.roll_number, admission_id: k.admission_id,
       attendance_pct: att[k.id] ?? null,
+      attendance_today: todayAtt ? todayAtt.status : null,
+      bus_eta_minutes: live && live.state === 'on_trip' ? live.eta_minutes : null,
       fee: { outstanding: fee.outstanding, status: fee.outstanding > 0 ? 'Due' : 'Paid' },
       bus: bus ? { route: bus.route_name || null, number: bus.bus_number || null } : null,
     })
@@ -265,7 +269,7 @@ router.get('/child/:id/profile', ownChild, wrap(async (req, res) => {
 /* ───────── transport helpers ───────── */
 async function busState(child) {
   const [[row]] = await pool.query(
-    `SELECT st.bus_id, rs.latitude AS slat, rs.longitude AS slng FROM student_transport st
+    `SELECT st.bus_id, rs.stop_name, rs.latitude AS slat, rs.longitude AS slng FROM student_transport st
        LEFT JOIN route_stops rs ON rs.id=st.stop_id WHERE st.student_id=? AND st.status='Active' LIMIT 1`, [child.id])
   if (!row) return { assigned: false }
   const [[loc]] = await pool.query(
@@ -276,7 +280,7 @@ async function busState(child) {
     const d = T.km(Number(loc.latitude), Number(loc.longitude), Number(row.slat), Number(row.slng))
     eta = Math.max(1, Math.round(T.etaMinutes(d, loc.speed)))
   }
-  return { assigned: true, state: live ? 'on_trip' : (loc && loc.trip_active ? 'signal_lost' : 'not_running'), eta_minutes: eta }
+  return { assigned: true, state: live ? 'on_trip' : (loc && loc.trip_active ? 'signal_lost' : 'not_running'), eta_minutes: eta, stop_name: row.stop_name || null }
 }
 
 const NOTIF_GROUPS = {
@@ -291,7 +295,10 @@ router.get('/home', wrap(async (req, res) => {
   if (!kids.length) return res.json({ parent: { name: 'Parent' }, children: [], child: null })
   const child = kids.find((k) => k.id === Number(req.query.child_id)) || kids[0]
   const today = R.todayIST()
-  const [[att]] = await pool.query(`SELECT status FROM class_attendance WHERE school_id=? AND student_id=? AND date=? LIMIT 1`, [child.school_id, child.id, today])
+  const [[att]] = await pool.query(`SELECT status, created_at FROM class_attendance WHERE school_id=? AND student_id=? AND date=? LIMIT 1`, [child.school_id, child.id, today])
+  const [[hwAll]] = await pool.query(
+    `SELECT COUNT(*) AS c FROM class_posts cp WHERE cp.school_id=? AND cp.post_type='homework' AND cp.due_date >= ? AND ${D.POST_VISIBLE_SQL}`,
+    [child.school_id, today, ...D.postVisibleParams(child)])
   const [[hw]] = await pool.query(
     `SELECT COUNT(*) AS c FROM class_posts cp WHERE cp.school_id=? AND cp.post_type='homework' AND cp.due_date >= ? AND ${D.POST_VISIBLE_SQL}
         AND NOT EXISTS (SELECT 1 FROM homework_ack h WHERE h.post_id=cp.id AND h.student_id=?)`,
@@ -310,8 +317,11 @@ router.get('/home', wrap(async (req, res) => {
     child: { id: child.id, name: child.name, class: child.class, section: child.section, roll_number: child.roll_number },
     today: {
       attendance: att ? att.status : null,
-      homework_due: Number(hw.c),
+      attendance_marked_at: att ? att.created_at : null,
+      homework_due: Number(hwAll.c),          // all homework still due
+      homework_unacknowledged: Number(hw.c),  // …of which the parent has not acknowledged yet
       fees_due: fee.outstanding,
+      fees_due_date: fee.next_due ? fee.next_due.date : null,
       bus,
     },
     updates, notice: notices[0] || null,
