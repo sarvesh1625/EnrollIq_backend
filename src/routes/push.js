@@ -3,11 +3,12 @@
  * Mount in server.js:  app.use('/api/push', require('./routes/push'))
  *   POST   /api/push/register   { token, platform }   (parent, school staff or driver token)
  *   DELETE /api/push/register   { token }              (call on logout)
+ *   POST   /api/push/test                              (sends a test notification to the caller's own phones and reports the result)
  */
 const router = require('express').Router()
 const jwt = require('jsonwebtoken')
 const { pool } = require('../db/pool')
-const { registerToken, removeToken } = require('../services/push')
+const { registerToken, removeToken, selfTest } = require('../services/push')
 
 async function who(req, res, next) {
   try {
@@ -33,6 +34,10 @@ router.post('/register', who, async (req, res, next) => {
 })
 router.delete('/register', who, async (req, res, next) => {
   try { if (req.body?.token) await removeToken(req.body.token); res.json({ ok: true }) } catch (e) { next(e) }
+})
+
+router.post('/test', who, async (req, res, next) => {
+  try { res.json(await selfTest(req.dev)) } catch (e) { next(e) }
 })
 
 module.exports = router
