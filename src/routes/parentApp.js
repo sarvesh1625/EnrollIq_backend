@@ -204,7 +204,11 @@ router.post('/feedback', wrap(async (req, res) => {
 }))
 
 router.get('/support', wrap(async (req, res) => {
-  const [[s]] = await pool.query(`SELECT name, phone, email, address, school_timing FROM schools WHERE id=?`, [req.parent.school_id])
+  // Not every school table has every contact column, so ask only for the ones that exist.
+  const [cols] = await pool.query(`SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schools'`)
+  const have = new Set(cols.map((c) => c.COLUMN_NAME))
+  const want = ['name', 'phone', 'email', 'address', 'school_timing'].filter((c) => have.has(c))
+  const [[s]] = await pool.query(`SELECT ${want.map((c) => '`' + c + '`').join(', ')} FROM schools WHERE id=?`, [req.parent.school_id])
   res.json({ school: s?.name || null, phone: s?.phone || null, email: s?.email || null, address: s?.address || null, timing: s?.school_timing || null })
 }))
 

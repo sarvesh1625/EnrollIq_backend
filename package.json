@@ -27,7 +27,8 @@
     "multer": "^2.5.0",
     "mysql2": "^3.9.2",
     "pdf-lib": "^1.17.1",
-    "pdf-parse": "^1.1.1"
+    "pdf-parse": "^1.1.1",
+    "pdfkit": "^0.21.0"
   },
   "devDependencies": {
     "nodemon": "^3.0.3"
