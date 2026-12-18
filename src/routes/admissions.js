@@ -10,6 +10,46 @@ const {
 
 router.use(protect)
 router.get('/stats', getAdmissionStats)
+// Why is an enrolled student (not) in the Students list?  Looks at the database for this school only.
+async function diagnose(schoolId) {
+  const ay = await schoolActiveYear(schoolId)
+  const [rows] = await pool.execute(
+    `SELECT a.id AS admission_id, a.student_name, a.student_id, s.id AS sid, s.school_id AS s_school, s.class, s.section, s.roll_number, s.status, s.archived
+     FROM admissions a LEFT JOIN students s ON s.id = a.student_id
+     WHERE a.school_id=? AND a.student_id IS NOT NULL ORDER BY a.id DESC LIMIT 200`, [schoolId])
+  const ids = rows.filter((r) => r.sid).map((r) => r.sid)
+  let enr = []
+  if (ids.length) [enr] = await pool.query('SELECT student_id, academic_year_id FROM student_enrollments WHERE student_id IN (?)', [ids])
+  const items = rows.map((r) => {
+    const mine = enr.filter((e) => e.student_id === r.sid)
+    let problem = null, text = 'Shows in the Students list'
+    if (!r.sid) { problem = 'missing'; text = 'The student record no longer exists (it was deleted). Fix will let you enrol this application again.' }
+    else if (Number(r.s_school) !== Number(schoolId)) { problem = 'other_school'; text = 'The student was created under a different school. Contact support.' }
+    else if (r.archived) { problem = 'archived'; text = 'Student is archived / exited — look under Students → Alumni / Exited.' }
+    else if (ay && mine.length && !mine.some((e) => e.academic_year_id === ay.id)) { problem = 'other_year'; text = `Hidden: enrolled only in another academic year, not the active one (${ay.name}). Fix will enrol them in ${ay.name}.` }
+    else if (ay && !mine.length) text = 'Shows in the list, but has no year enrollment yet (promotion page will not list them). Fix will add it.'
+    return { admission_id: r.admission_id, name: r.student_name, class: r.class, section: r.section, roll_number: r.roll_number, problem, fixable: ['missing', 'other_year'].includes(problem) || (!problem && ay && !mine.length), visible: !problem, text }
+  })
+  return { active_year: ay ? ay.name : null, items }
+}
+router.get('/diagnose', async (req, res, next) => { try { res.json(await diagnose(req.user.school_id)) } catch (e) { next(e) } })
+router.post('/repair-students', async (req, res, next) => {
+  try {
+    const schoolId = req.user.school_id, ay = await schoolActiveYear(schoolId)
+    const [un] = await pool.execute(`UPDATE admissions a SET a.student_id=NULL WHERE a.school_id=? AND a.student_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM students s WHERE s.id=a.student_id)`, [schoolId])
+    let added = 0
+    if (ay) {
+      const [r] = await pool.execute(
+        `INSERT IGNORE INTO student_enrollments (student_id, academic_year_id, class, section, roll_number, status)
+         SELECT s.id, ?, COALESCE(s.class,'Unassigned'), s.section, s.roll_number, 'Active'
+         FROM students s JOIN admissions a ON a.student_id = s.id
+         WHERE s.school_id=? AND (s.archived=0 OR s.archived IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM student_enrollments e WHERE e.student_id=s.id AND e.academic_year_id=?)`, [ay.id, schoolId, ay.id])
+      added = r.affectedRows
+    }
+    res.json({ success: true, unlinked: un.affectedRows, enrolled_in_year: added, ...(await diagnose(schoolId)) })
+  } catch (e) { next(e) }
+})
 router.get('/doc-types',        getDocTypes)      // must stay above '/:id'
 router.post('/doc-types',       addDocType)
 router.put('/doc-types/:id',    updateDocType)
