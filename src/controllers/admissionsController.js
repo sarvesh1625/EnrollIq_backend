@@ -1,8 +1,25 @@
 const { pool } = require('../db/pool')
 const { schoolActiveYear } = require('../services/academicYear')
 
+// Documents checklist: the keys are stored as JSON in admissions.docs_checklist; docs_complete = every REQUIRED one received.
+const DOC_REQUIRED = ['birth_certificate', 'student_aadhaar', 'parent_id', 'photos', 'address_proof']
+const DOC_ALL = [...DOC_REQUIRED, 'transfer_certificate', 'marks_card', 'immunization', 'category_cert']
+let docsCol = false
+async function ensureDocsColumn() {
+  if (docsCol) return
+  const [r] = await pool.query(`SELECT COUNT(*) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='admissions' AND COLUMN_NAME='docs_checklist'`)
+  if (!r[0].c) await pool.query('ALTER TABLE admissions ADD COLUMN docs_checklist TEXT NULL')
+  docsCol = true
+}
+function cleanDocs(v) {
+  if (!Array.isArray(v)) return null
+  const keys = [...new Set(v.filter((k) => DOC_ALL.includes(k)))]
+  return { json: JSON.stringify(keys), complete: DOC_REQUIRED.every((k) => keys.includes(k)) }
+}
+
 async function getAdmissions(req, res, next) {
   try {
+    await ensureDocsColumn()
     const { status, search, offset = 0 } = req.query
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 200, 1), 500)
     const schoolId = req.user.school_id
@@ -80,7 +97,9 @@ async function createAdmission(req, res, next) {
 
 async function updateAdmission(req, res, next) {
   try {
-    const { student_name, date_of_birth, grade_applied, parent_name, parent_phone, parent_email, docs_complete, status, admission_date, notes } = req.body
+    await ensureDocsColumn()
+    const { student_name, date_of_birth, grade_applied, parent_name, parent_phone, parent_email, docs_complete, status, admission_date, notes, docs_checklist } = req.body
+    const dc = cleanDocs(docs_checklist)
 
     const [result] = await pool.execute(
       `UPDATE admissions SET
@@ -91,13 +110,15 @@ async function updateAdmission(req, res, next) {
         parent_phone   = COALESCE(?, parent_phone),
         parent_email   = COALESCE(?, parent_email),
         docs_complete  = COALESCE(?, docs_complete),
+        docs_checklist = COALESCE(?, docs_checklist),
         status         = COALESCE(?, status),
         admission_date = COALESCE(?, admission_date),
         notes          = COALESCE(?, notes)
        WHERE id = ? AND school_id = ?`,
       [student_name||null, date_of_birth||null, grade_applied||null, parent_name||null,
        parent_phone||null, parent_email||null,
-       docs_complete != null ? (docs_complete ? 1 : 0) : null,
+       dc ? (dc.complete ? 1 : 0) : (docs_complete != null ? (docs_complete ? 1 : 0) : null),
+       dc ? dc.json : null,
        status||null, admission_date||null, notes||null, req.params.id, req.user.school_id]
     )
     if (result.affectedRows === 0) return res.status(404).json({ message: 'Admission not found' })
@@ -119,4 +140,4 @@ async function deleteAdmission(req, res, next) {
   } catch (err) { next(err) }
 }
 
-module.exports = { getAdmissions, getAdmissionStats, getAdmission, createAdmission, updateAdmission, deleteAdmission }
+module.exports = { ensureDocsColumn, cleanDocs, getAdmissions, getAdmissionStats, getAdmission, createAdmission, updateAdmission, deleteAdmission }

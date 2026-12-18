@@ -4,7 +4,7 @@ const { pool } = require('../db/pool')
 const { schoolActiveYear } = require('../services/academicYear')
 const {
   getAdmissions, getAdmissionStats, getAdmission,
-  createAdmission, updateAdmission, deleteAdmission
+  createAdmission, updateAdmission, deleteAdmission, ensureDocsColumn, cleanDocs
 } = require('../controllers/admissionsController')
 
 router.use(protect)
@@ -20,10 +20,11 @@ router.delete('/:id',deleteAdmission)
 router.post('/:id/convert-to-student', async (req, res, next) => {
   let conn
   try {
-    const { class: cls, section, roll_number, dob, parent_email } = req.body
+    const { class: cls, section, roll_number, dob, parent_email, docs_checklist } = req.body
     const schoolId = req.user.school_id
     if (!cls) return res.status(400).json({ message: 'Choose the class for the student' })
 
+    await ensureDocsColumn()
     conn = await pool.getConnection()
     await conn.beginTransaction()
 
@@ -56,7 +57,9 @@ router.post('/:id/convert-to-student', async (req, res, next) => {
         [studentId, ay.id, cls, section || null, roll])
     } catch (e) { console.error('[admissions] enrollment row skipped:', e.message) }
 
-    await conn.execute(`UPDATE admissions SET student_id=?, status='Admitted' WHERE id=? AND school_id=?`, [studentId, req.params.id, schoolId])
+    const dc = cleanDocs(docs_checklist)   // the documents ticked in the same "Enroll" step
+    await conn.execute(`UPDATE admissions SET student_id=?, status='Admitted'${dc ? ', docs_checklist=?, docs_complete=?' : ''} WHERE id=? AND school_id=?`,
+      dc ? [studentId, dc.json, dc.complete ? 1 : 0, req.params.id, schoolId] : [studentId, req.params.id, schoolId])
     await conn.commit()
 
     const [students] = await pool.execute('SELECT * FROM students WHERE id=?', [studentId])
