@@ -3,11 +3,12 @@ const { schoolActiveYear } = require('../services/academicYear')
 
 async function getAdmissions(req, res, next) {
   try {
-    const { status, search, limit = 50, offset = 0 } = req.query
+    const { status, search, offset = 0 } = req.query
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 200, 1), 500)
     const schoolId = req.user.school_id
     const activeYear = await schoolActiveYear(req.user.school_id)
     let where = 'a.school_id = ?', params = [schoolId]
-    if (activeYear) { where += ' AND a.academic_year_id = ?'; params.push(activeYear.id) }
+    if (activeYear) { where += ' AND (a.academic_year_id = ? OR a.academic_year_id IS NULL)'; params.push(activeYear.id) }   // old rows without a year stay visible
 
     if (status && status !== 'All') { where += ' AND a.status = ?'; params.push(status) }
     if (search) {
@@ -19,7 +20,7 @@ async function getAdmissions(req, res, next) {
       `SELECT a.*, l.ai_score, l.ai_label, l.lead_source FROM admissions a
        LEFT JOIN leads l ON l.id = a.lead_id
        WHERE ${where} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`,
-      [...params, parseInt(limit), parseInt(offset)]
+      [...params, limit, parseInt(offset) || 0]
     )
     const [count] = await pool.execute(`SELECT COUNT(*) AS total FROM admissions a WHERE ${where}`, params)
     res.json({ admissions, total: count[0].total })
@@ -69,7 +70,7 @@ async function createAdmission(req, res, next) {
     const [result] = await pool.execute(
       `INSERT INTO admissions (school_id, lead_id, student_name, date_of_birth, grade_applied, parent_name, parent_phone, parent_email, notes, academic_year_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [schoolId, lead_id||null, student_name, date_of_birth||null, grade_applied, parent_name, parent_phone, parent_email, notes, (admYear ? admYear.id : null)]
+      [schoolId, lead_id||null, student_name, date_of_birth||null, grade_applied, parent_name ?? null, parent_phone ?? null, parent_email ?? null, notes ?? null, (admYear ? admYear.id : null)]
     )
     if (lead_id) await pool.execute(`UPDATE leads SET status='Admission' WHERE id=? AND school_id=?`, [lead_id, schoolId])
     const [rows] = await pool.execute('SELECT * FROM admissions WHERE id = ?', [result.insertId])

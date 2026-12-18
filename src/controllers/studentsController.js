@@ -1,6 +1,8 @@
 const { pool } = require('../db/pool')
 const { schoolActiveYear } = require('../services/academicYear')
 
+const n = (v) => (v === undefined ? null : v)   // mysql2 refuses undefined; send NULL instead
+
 async function getStudents(req, res, next) {
   try {
     const { class: cls, status, search, archived, limit = 100, offset = 0 } = req.query
@@ -72,7 +74,7 @@ async function createStudent(req, res, next) {
     const [result] = await pool.execute(
       `INSERT INTO students (school_id, name, roll_number, class, section, dob, parent_name, parent_phone, parent_email, area)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [schoolId, name, roll, cls, section, dob||null, parent_name, parent_phone, parent_email, area]
+      [schoolId, name, roll, cls, n(section), dob||null, n(parent_name), n(parent_phone), n(parent_email), n(area)]
     )
     // auto-create an enrollment row for the active academic year so the student
     // appears on the promotion page and in year-scoped views
@@ -107,7 +109,7 @@ async function updateStudent(req, res, next) {
         area         = COALESCE(?, area),
         status       = COALESCE(?, status)
        WHERE id = ? AND school_id = ?`,
-      [name, roll_number, cls, section, dob, parent_name, parent_phone, parent_email, area, status, req.params.id, req.user.school_id]
+      [n(name), n(roll_number) || null, n(cls), n(section), dob || null, n(parent_name), n(parent_phone), n(parent_email), n(area), n(status), req.params.id, req.user.school_id]
     )
     if (result.affectedRows === 0) return res.status(404).json({ message: 'Student not found' })
     const [rows] = await pool.execute('SELECT * FROM students WHERE id = ?', [req.params.id])
