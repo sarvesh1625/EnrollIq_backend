@@ -294,6 +294,25 @@ const NOTIF_GROUPS = {
 const ALL_KNOWN = [].concat(...Object.values(NOTIF_GROUPS))
 
 /* ───────── home ───────── */
+/* ───────── school name + logo (shown in the app header) ───────── */
+router.get('/school', wrap(async (req, res) => {
+  let logo = null
+  try {
+    const [[s]] = await pool.query('SELECT name, brand_logo_url FROM schools WHERE id=?', [req.parent.school_id])
+    if (!s) return res.json({ name: '', logo_url: null })
+    logo = s.brand_logo_url || null
+    if (logo && !/^https?:\/\//i.test(logo)) {
+      const base = process.env.PUBLIC_API_URL || `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`
+      logo = base.replace(/\/$/, '') + logo
+    }
+    return res.json({ name: s.name, logo_url: logo })
+  } catch (e) {
+    // the logo column is created the first time the school uploads one; until then there is only a name
+    const [[s]] = await pool.query('SELECT name FROM schools WHERE id=?', [req.parent.school_id])
+    return res.json({ name: s ? s.name : '', logo_url: null })
+  }
+}))
+
 router.get('/home', wrap(async (req, res) => {
   const kids = await myChildren(req.parent)
   if (!kids.length) return res.json({ parent: { name: 'Parent' }, children: [], child: null })
