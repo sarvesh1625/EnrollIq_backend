@@ -28,8 +28,11 @@ function post(host, path, headers, bodyObj, method = 'POST') {
 async function sendOtp(phone10, code) {
   const provider = (process.env.SMS_PROVIDER || 'console').toLowerCase()
   if (provider === 'msg91') {
-    if (!process.env.MSG91_AUTH_KEY || !process.env.MSG91_OTP_TEMPLATE_ID) throw new Error('MSG91 is not configured')
-    await post('control.msg91.com', '/api/v5/flow/', { authkey: process.env.MSG91_AUTH_KEY },
+    // the website's enquiry OTP names the same secret MSG91_AUTHKEY — accept either spelling
+    const authkey = process.env.MSG91_AUTH_KEY || process.env.MSG91_AUTHKEY
+    if (!authkey) throw new Error('MSG91 is not configured: set MSG91_AUTH_KEY (or MSG91_AUTHKEY)')
+    if (!process.env.MSG91_OTP_TEMPLATE_ID) throw new Error('MSG91 is not configured: set MSG91_OTP_TEMPLATE_ID')
+    await post('control.msg91.com', '/api/v5/flow/', { authkey },
       { template_id: process.env.MSG91_OTP_TEMPLATE_ID, short_url: '0', recipients: [{ mobiles: '91' + phone10, otp: code }] })
     return
   }
