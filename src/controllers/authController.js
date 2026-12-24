@@ -48,7 +48,7 @@ async function login(req, res, next) {
 async function getMe(req, res, next) {
   try {
     const [rows] = await pool.execute(`
-      SELECT u.id, u.school_id, u.name, u.email, u.phone, u.employee_id, u.designation, u.role, u.last_login, u.is_counsellor,
+      SELECT u.id, u.school_id, u.name, u.email, u.phone, u.employee_id, u.designation, u.photo_url, u.role, u.last_login, u.is_counsellor,
              s.name AS school_name, s.city, s.board
       FROM   users u
       LEFT JOIN schools s ON s.id = u.school_id

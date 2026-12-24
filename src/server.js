@@ -88,6 +88,7 @@ app.use('/api/branding', require('./routes/branding'))
 app.use('/api/payments', require('./routes/payments'))   // online fee payments
 app.use('/api/teacher-plus', require('./routes/teacherPlus'))
 app.use('/api/teacher-plus', require('./routes/teacherPlusV2'))   // teacher app v2: leave, calendar, cover, lesson plans, submissions, report cards
+app.use('/api/photos', require('./routes/photos'))   // staff profile photo (teacher app)
 app.use('/api/timetable', require('./routes/timetable'))
 app.use('/api/push', require('./routes/push'))
 app.use('/api/exam-duties', require('./routes/examDuties'))
