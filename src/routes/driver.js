@@ -122,6 +122,82 @@ router.post('/login', async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
+/* ───────────────────────── OTP login (mobile number + 6-digit SMS code) ───────────────────────── */
+const otpHmac = (phone, code) => crypto.createHmac('sha256', process.env.JWT_SECRET).update(`driver:${phone}:${code}`).digest('hex')
+const otpHits = new Map()
+const otpLimited = (key, max, windowMs) => {
+  const now = Date.now(), a = (otpHits.get(key) || []).filter((t) => now - t < windowMs)
+  a.push(now); otpHits.set(key, a)
+  if (otpHits.size > 5000) for (const [k, v] of otpHits) if (!v.length || now - v[v.length - 1] > windowMs) otpHits.delete(k)
+  return a.length > max
+}
+let otpReady = null
+const ensureOtpTable = () => (otpReady ||= pool.query(`CREATE TABLE IF NOT EXISTS driver_otps (
+  id INT AUTO_INCREMENT PRIMARY KEY, phone VARCHAR(15) NOT NULL, code_hash VARCHAR(100) NOT NULL, expires_at DATETIME NOT NULL,
+  used TINYINT(1) NOT NULL DEFAULT 0, attempts INT NOT NULL DEFAULT 0, ip VARCHAR(60) NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_driver_otps_phone (phone, id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch((e) => { otpReady = null; throw e }))
+const driversByPhone = async (phone) => {
+  const [rows] = await pool.query(
+    `SELECT d.*, b.bus_number, b.plate_number, b.capacity, s.name AS school_name
+     FROM drivers d LEFT JOIN buses b ON b.id=d.bus_id JOIN schools s ON s.id=d.school_id
+     WHERE d.status='Active' AND d.phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(d.phone, '[^0-9]', ''), 10) = ?`, [phone])
+  return rows
+}
+
+// POST /api/driver/otp/request { mobile }
+router.post('/otp/request', async (req, res, next) => {
+  try {
+    const phone = last10(req.body?.mobile)
+    if (!/^[6-9]\d{9}$/.test(phone)) return res.status(400).json({ message: 'Enter a valid 10-digit mobile number.' })
+    if (otpLimited('dro:' + req.ip, 20, 3600e3)) return res.status(429).json({ message: 'Too many requests. Try again later.' })
+    await ensureOtpTable()
+    const [[last]] = await pool.query(`SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM driver_otps WHERE phone=? ORDER BY id DESC LIMIT 1`, [phone])
+    if (last && last.age < 30) return res.status(429).json({ message: `Please wait ${30 - last.age}s before requesting another code.`, retry_after: 30 - last.age })
+    const [[cnt]] = await pool.query(`SELECT COUNT(*) AS c FROM driver_otps WHERE phone=? AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)`, [phone])
+    if (cnt.c >= 5) return res.status(429).json({ message: 'Too many codes requested for this number. Try again in an hour.' })
+    const known = (await driversByPhone(phone)).length > 0
+    const code = String(crypto.randomInt(100000, 1000000))
+    await pool.query(`INSERT INTO driver_otps (phone, code_hash, expires_at, used, ip) VALUES (?,?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), ?, ?)`, [phone, known ? otpHmac(phone, code) : 'none', known ? 0 : 1, String(req.ip).slice(0, 60)])
+    if (known) {
+      try { await require('../services/smsService').sendOtp(phone, code) }
+      catch (e) { console.error('[driver otp] send failed:', e.message); return res.status(502).json({ message: 'Could not send the SMS right now. Please try again shortly.' }) }
+    }
+    // same answer whether or not the number is registered
+    res.json({ message: 'If this number is registered with your school, a 6-digit code has been sent by SMS.', resend_in: 30, expires_in: 300 })
+  } catch (e) { next(e) }
+})
+
+// POST /api/driver/otp/verify { mobile, code, remember }  → same payload as /login
+router.post('/otp/verify', async (req, res, next) => {
+  try {
+    const phone = last10(req.body?.mobile), code = String(req.body?.code || '').replace(/\D/g, '')
+    if (!/^[6-9]\d{9}$/.test(phone) || code.length !== 6) return res.status(400).json({ message: 'Enter the 6-digit code.' })
+    if (otpLimited('drv:' + req.ip, 60, 3600e3)) return res.status(429).json({ message: 'Too many attempts. Try again later.' })
+    await ensureOtpTable()
+    const [[row]] = await pool.query(`SELECT * FROM driver_otps WHERE phone=? AND used=0 AND expires_at > NOW() ORDER BY id DESC LIMIT 1`, [phone])
+    if (!row) return res.status(400).json({ message: 'Invalid or expired code. Request a new one.' })
+    if (row.attempts >= 5) return res.status(400).json({ message: 'Too many wrong attempts. Request a new code.' })
+    const a = Buffer.from(otpHmac(phone, code)), b = Buffer.from(row.code_hash)
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      await pool.query(`UPDATE driver_otps SET attempts=attempts+1 WHERE id=?`, [row.id])
+      return res.status(400).json({ message: 'Incorrect code. Please check and try again.' })
+    }
+    const [done] = await pool.query(`UPDATE driver_otps SET used=1 WHERE id=? AND used=0`, [row.id])
+    if (!done.affectedRows) return res.status(400).json({ message: 'Invalid or expired code. Request a new one.' })
+    const found = await driversByPhone(phone)
+    if (!found.length) return res.status(401).json({ message: 'This number is not linked to a driver account. Contact the school admin.' })
+    if (found.length > 1) return res.status(409).json({ message: 'This mobile number is on more than one account. Please log in with your username and password.' })
+    const driver = found[0], role = driver.role || 'driver'
+    await pool.execute(`UPDATE drivers SET failed_attempts=0, locked_until=NULL, last_login=NOW() WHERE id=?`, [driver.id])
+    pool.execute(`INSERT INTO driver_login_log (driver_id, identifier, ok, ip) VALUES (?,?,?,?)`, [driver.id, phone, 1, String(req.ip).slice(0, 64)]).catch(() => {})
+    const token = jwt.sign(
+      { id: driver.id, name: driver.name, phone: driver.phone, school_id: driver.school_id, school_name: driver.school_name, bus_id: driver.bus_id, bus_number: driver.bus_number, role, type: 'driver' },
+      process.env.JWT_SECRET, { expiresIn: req.body.remember ? '30d' : '24h' })
+    res.json({ token, driver: driverInfo({ ...driver, role }, driver) })
+  } catch (e) { next(e) }
+})
+
+
 router.post('/change-password', driverAuth, async (req, res, next) => {
   try {
     const { current_password, new_password } = req.body
