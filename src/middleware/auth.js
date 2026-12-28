@@ -7,7 +7,12 @@ async function protect(req, res, next) {
 
   const token = auth.split(' ')[1]
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET)
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] })
+    // Only a normal staff login token may be used here. Password-reset, download, parent, driver and
+    // super-admin tokens are signed with the same secret and must not open the staff API.
+    if (!decoded.userId || decoded.purpose || decoded.type || decoded.t || decoded.role) {
+      return res.status(401).json({ message: 'Invalid or expired token' })
+    }
     const [rows]  = await pool.execute(
       'SELECT id, school_id, active_school_id, name, email, role FROM users WHERE id = ? AND is_active = 1',
       [decoded.userId]

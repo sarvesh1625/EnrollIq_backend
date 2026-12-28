@@ -6,6 +6,24 @@ const path    = require('path')
 const app  = express()
 const PORT = process.env.PORT || 5000
 const { auditMiddleware } = require('./services/audit')
+const { limit, onlyPost } = require('./middleware/rateLimit')
+
+// ── Safety: a stray error in one request must never take the whole platform down ─────────────────
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e && e.stack ? e.stack : e))
+process.on('uncaughtException', (e) => { console.error('[uncaughtException]', e && e.stack ? e.stack : e); setTimeout(() => process.exit(1), 500).unref() })
+
+// The backend sits behind Hostinger's proxy. Trust it, so req.ip is each visitor's real address
+// (otherwise every visitor looks like the same IP and shared limits lock everybody out together).
+// TRUST_PROXY = number of proxies in front of Node (default 1; use 2 if Cloudflare sits in front too).
+app.disable('x-powered-by')
+app.set('trust proxy', Number(process.env.TRUST_PROXY ?? 1))
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains')
+  next()
+})
 
 // ── Middleware ────────────────────────────────────────────────────────────────
 app.use(cors({
@@ -31,16 +49,31 @@ app.use(cors({
 }))
 app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf } }))   // rawBody is needed to check payment-gateway webhook signatures
 app.use(express.urlencoded({ extended: true }))
+
+// ── Brute-force and spam protection (counted per visitor; many people sharing one school Wi-Fi are NOT blocked together) ──
+const MIN15 = 15 * 60e3, HOUR = 60 * 60e3
+const lc = (v) => String(v || '').trim().toLowerCase()
+app.use('/api/auth/login',          onlyPost(limit({ name: "staff-login-id", max: 10, windowMs: MIN15, key: (r) => r.body?.email || r.body?.identifier || r.body?.mobile })))   // per account
+app.use('/api/auth/login',          onlyPost(limit({ name: 'staff-login-ip', max: 300, windowMs: MIN15 })))                                                                  // flood guard per IP
+app.use('/api/superadmin/login',    onlyPost(limit({ name: 'super-login', max: 10, windowMs: MIN15 })))
+app.use('/api/parent/login',        onlyPost(limit({ name: 'parent-login-id', max: 15, windowMs: MIN15, key: (r) => String(r.body?.phone || '').replace(/\D/g, '').slice(-10) })))
+app.use('/api/parent/login',        onlyPost(limit({ name: 'parent-login-ip', max: 300, windowMs: MIN15 })))
+app.use('/api/discovery/enquire',   onlyPost(limit({ name: 'enquire', max: 10, windowMs: HOUR, message: 'Too many enquiries from this device. Please call the school directly.' })))
+app.use('/api/demo-request',        onlyPost(limit({ name: 'demo', max: 5, windowMs: HOUR, message: 'Too many requests. Please try again later.' })))
+app.use('/api/payments/public',     limit({ name: 'pay-public', max: 120, windowMs: 10 * 60e3 }))
 app.use(auditMiddleware)   // records who changed what (after body parsing)
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
 app.use((req, _res, next) => {
+  if (req.path === '/health') return next()
   console.log(`${new Date().toISOString().slice(11,19)}  ${req.method.padEnd(6)} ${req.path}`)
   next()
 })
 
 // ── Health ────────────────────────────────────────────────────────────────────
-app.get('/health', (_req, res) => {
-  res.json({ status:'ok', db:'cmr_of_school', time: new Date().toISOString() })
+app.get('/health', (req, res) => {
+  // "ip" is the address this server sees for YOU. It must be your own public IP and differ between Wi-Fi and mobile data
+  // (if it is always the same address, TRUST_PROXY is wrong and visitors share limits).
+  res.json({ status:'ok', db:'cmr_of_school', time: new Date().toISOString(), ip: req.ip })
 })
 
 // ── Routes ────────────────────────────────────────────────────────────────────
@@ -101,7 +134,7 @@ app.use(require('./middleware/errorHandler').notFound)
 app.use(require('./middleware/errorHandler').errorHandler)
 
 // ── Start ─────────────────────────────────────────────────────────────────────
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`\n🚀  Backend running  → http://localhost:${PORT}`)
   console.log(`🗄️   Database        → cmr_of_school (MySQL)`)
   console.log(`🌐  Frontend origin  → ${process.env.CLIENT_URL || 'http://localhost:5173'}\n`)
@@ -110,3 +143,17 @@ app.listen(PORT, () => {
   require('./services/transportEta').startEtaAlerts()          // runs only if ETA_ALERTS=on
   require('./services/textbookService').startWorker()          // reads uploaded textbooks in the background
 })
+
+// Long uploads and slow mobile networks are allowed, but connections can no longer hang forever.
+server.keepAliveTimeout = 65 * 1000
+server.headersTimeout   = 70 * 1000
+server.requestTimeout   = 120 * 1000
+
+// Restarts / redeploys: finish the requests in progress, then close the database cleanly.
+function shutdown(sig) {
+  console.log(`[${sig}] shutting down…`)
+  server.close(() => { require('./db/pool').pool.end().catch(() => {}).finally(() => process.exit(0)) })
+  setTimeout(() => process.exit(0), 10000).unref()
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT',  () => shutdown('SIGINT'))

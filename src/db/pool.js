@@ -1,6 +1,5 @@
 const mysql = require('mysql2/promise')
 require('dotenv').config()
-console.log('DEBUG ENV CHECK:', process.env.DB_NAME, process.env.DB_HOST, process.env.DB_PASSWORD ? 'password-set' : 'password-missing')
 
 const pool = mysql.createPool({
   host:     process.env.DB_HOST     || 'localhost',
@@ -9,8 +8,15 @@ const pool = mysql.createPool({
   user:     process.env.DB_USER     || 'root',
   password: process.env.DB_PASSWORD || '',
   waitForConnections: true,
-  connectionLimit:    10,
-  queueLimit:         0,
+  // How many database connections this server may use at once. Raise DB_POOL_SIZE only after checking your
+  // database's limit:  SHOW VARIABLES LIKE 'max_user_connections';  (and max_connections)
+  connectionLimit:    Math.max(5, parseInt(process.env.DB_POOL_SIZE || '10')),
+  // When every connection is busy, up to this many requests wait in line; more than that get a quick
+  // "server busy" answer (503) instead of piling up until the server hangs.
+  queueLimit:         parseInt(process.env.DB_QUEUE_LIMIT || '300'),
+  connectTimeout:     10000,
+  enableKeepAlive:    true,
+  keepAliveInitialDelay: 10000,
   // The database stores UTC (NOW() = UTC_TIMESTAMP() on Hostinger). Reading it as UTC means every
   // timestamp reaches the browser as the correct moment, and each screen shows it in the viewer's local time.
   timezone:           '+00:00',
